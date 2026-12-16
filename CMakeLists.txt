@@ -1,0 +1,81 @@
+cmake_minimum_required(VERSION 3.16)
+project(deterministic-bus VERSION 0.1.0 LANGUAGES C ASM)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+option(DETBUS_ENABLE_SANITIZERS "Enable ASan and UBSan" OFF)
+option(DETBUS_BUILD_TESTS "Build unit tests" ON)
+option(DETBUS_BUILD_EXAMPLES "Build example bug zoo" ON)
+
+if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    message(FATAL_ERROR "deterministic-bus (detbus) v0.1 currently supports x86_64 assembly fiber backend only.")
+endif()
+
+add_library(detbus STATIC
+    src/kernel/ctx_x86_64.S
+    src/kernel/prng.c
+    src/kernel/sim.c
+    src/vbus/vbus.c
+    src/virq/virq.c
+    src/checker/checker.c
+    src/trace/trace.c
+)
+
+target_include_directories(detbus
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_compile_options(detbus PRIVATE
+    $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Werror -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion>
+)
+
+if(DETBUS_ENABLE_SANITIZERS)
+    target_compile_options(detbus PUBLIC
+        $<$<COMPILE_LANGUAGE:C>:-fsanitize=address,undefined -fno-omit-frame-pointer>
+    )
+    target_link_options(detbus PUBLIC -fsanitize=address,undefined)
+endif()
+
+if(DETBUS_BUILD_EXAMPLES)
+    add_executable(ring_bug_zoo
+        examples/ring_bug_zoo/ring_driver.c
+        examples/ring_bug_zoo/ring_firmware.c
+        examples/ring_bug_zoo/main.c
+    )
+    target_link_libraries(ring_bug_zoo PRIVATE detbus)
+    target_compile_options(ring_bug_zoo PRIVATE -Wall -Wextra -Werror -Wpedantic)
+endif()
+
+if(DETBUS_BUILD_TESTS)
+    enable_testing()
+
+    set(DETBUS_TEST_TARGETS
+        test_kernel
+        test_vbus
+        test_virq
+        test_bug_zoo
+    )
+
+    add_executable(test_kernel tests/test_kernel.c)
+    add_executable(test_vbus tests/test_vbus.c)
+    add_executable(test_virq tests/test_virq.c)
+    add_executable(test_bug_zoo
+        tests/test_bug_zoo.c
+        examples/ring_bug_zoo/ring_driver.c
+        examples/ring_bug_zoo/ring_firmware.c
+    )
+    target_include_directories(test_bug_zoo PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/examples/ring_bug_zoo
+    )
+
+    foreach(t ${DETBUS_TEST_TARGETS})
+        target_link_libraries(${t} PRIVATE detbus)
+        target_compile_options(${t} PRIVATE -Wall -Wextra -Werror -Wpedantic)
+        add_test(NAME ${t} COMMAND ${t})
+    endforeach()
+endif()
