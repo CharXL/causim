@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define DETBUS_MAX_AGENTS       8U
+#define DETBUS_MAX_AGENTS       16U
 #define DETBUS_MAX_FIBERS       32U
 #define DETBUS_MAX_SHM_REGIONS  16U
 #define DETBUS_MAX_MMIO_REGIONS 16U
@@ -26,6 +26,14 @@ typedef uint32_t detbus_fiber_id_t;
 #define DETBUS_AGENT_DEVICE ((detbus_agent_id_t)1U)
 #define DETBUS_AGENT_DMA    ((detbus_agent_id_t)2U)
 #define DETBUS_AGENT_IRQ    ((detbus_agent_id_t)3U)
+
+typedef enum detbus_health {
+    DETBUS_HEALTH_HEALTHY = 0,
+    DETBUS_HEALTH_DEGRADED_CE = 1,
+    DETBUS_HEALTH_FAULT_UE = 2,
+    DETBUS_HEALTH_ISOLATED = 3,
+    DETBUS_HEALTH_RESETTING = 4
+} detbus_health_t;
 
 typedef enum detbus_status {
     DETBUS_OK = 0,
@@ -76,6 +84,7 @@ static inline detbus_config_t detbus_config_default(void) {
 }
 
 const char *detbus_status_str(detbus_status_t st);
+const char *detbus_health_str(detbus_health_t h);
 
 #ifdef __cplusplus
 }

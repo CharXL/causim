@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(deterministic-bus VERSION 0.1.0 LANGUAGES C ASM)
+project(deterministic-bus VERSION 0.2.0 LANGUAGES C ASM)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -7,10 +7,10 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 option(DETBUS_ENABLE_SANITIZERS "Enable ASan and UBSan" OFF)
 option(DETBUS_BUILD_TESTS "Build unit tests" ON)
-option(DETBUS_BUILD_EXAMPLES "Build example bug zoo" ON)
+option(DETBUS_BUILD_EXAMPLES "Build example bug zoos" ON)
 
 if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
-    message(FATAL_ERROR "deterministic-bus (detbus) v0.1 currently supports x86_64 assembly fiber backend only.")
+    message(FATAL_ERROR "deterministic-bus (detbus) currently supports x86_64 assembly fiber backend only.")
 endif()
 
 add_library(detbus STATIC
@@ -49,6 +49,13 @@ if(DETBUS_BUILD_EXAMPLES)
     )
     target_link_libraries(ring_bug_zoo PRIVATE detbus)
     target_compile_options(ring_bug_zoo PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+    add_executable(ras_fault_zoo
+        examples/ras_fault_zoo/ras_sim.c
+        examples/ras_fault_zoo/main.c
+    )
+    target_link_libraries(ras_fault_zoo PRIVATE detbus)
+    target_compile_options(ras_fault_zoo PRIVATE -Wall -Wextra -Werror -Wpedantic)
 endif()
 
 if(DETBUS_BUILD_TESTS)
@@ -59,6 +66,7 @@ if(DETBUS_BUILD_TESTS)
         test_vbus
         test_virq
         test_bug_zoo
+        test_ras_zoo
     )
 
     add_executable(test_kernel tests/test_kernel.c)
@@ -71,6 +79,14 @@ if(DETBUS_BUILD_TESTS)
     )
     target_include_directories(test_bug_zoo PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/examples/ring_bug_zoo
+    )
+
+    add_executable(test_ras_zoo
+        tests/test_ras_zoo.c
+        examples/ras_fault_zoo/ras_sim.c
+    )
+    target_include_directories(test_ras_zoo PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/examples/ras_fault_zoo
     )
 
     foreach(t ${DETBUS_TEST_TARGETS})

@@ -18,7 +18,37 @@ const char *detbus_status_str(detbus_status_t st) {
         case DETBUS_ERR_CACHE_CONFLICT: return "CACHE_CONFLICT";
         case DETBUS_ERR_IO:             return "IO_ERROR";
         case DETBUS_ERR_BOUNDS:         return "BOUNDS_ERROR";
-        default:                       return "UNKNOWN";
+        default:                        return "UNKNOWN";
+    }
+}
+
+const char *detbus_health_str(detbus_health_t h) {
+    switch (h) {
+        case DETBUS_HEALTH_HEALTHY:     return "HEALTHY";
+        case DETBUS_HEALTH_DEGRADED_CE: return "DEGRADED_CE";
+        case DETBUS_HEALTH_FAULT_UE:    return "FAULT_UE";
+        case DETBUS_HEALTH_ISOLATED:    return "ISOLATED";
+        case DETBUS_HEALTH_RESETTING:   return "RESETTING";
+        default:                        return "UNKNOWN";
+    }
+}
+
+static void init_builtin_agents(detbus_sim_t *sim) {
+    static const struct {
+        const char *name;
+        const char *domain;
+    } builtins[4] = {
+        { "HOST",   "host"   },
+        { "DEVICE", "device" },
+        { "DMA",    "dma"    },
+        { "IRQ",    "irq"    }
+    };
+    sim->agent_count = 4U;
+    for (size_t i = 0; i < 4U; ++i) {
+        sim->agents[i].active = true;
+        sim->agents[i].health = DETBUS_HEALTH_HEALTHY;
+        snprintf(sim->agents[i].name, sizeof(sim->agents[i].name), "%s", builtins[i].name);
+        snprintf(sim->agents[i].domain, sizeof(sim->agents[i].domain), "%s", builtins[i].domain);
     }
 }
 
@@ -67,6 +97,7 @@ detbus_sim_t *detbus_sim_create(uint64_t seed, const detbus_config_t *cfg) {
     sim->seed = seed;
     sim->cfg = cfg ? *cfg : detbus_config_default();
     detbus_prng_seed(&sim->prng, seed);
+    init_builtin_agents(sim);
 
     detbus_vbus_init(&sim->vbus, sim);
     detbus_virq_init(&sim->virq, sim);
@@ -111,6 +142,62 @@ detbus_agent_id_t detbus_sim_current_agent(const detbus_sim_t *sim) {
         return DETBUS_AGENT_HOST;
     }
     return sim->fibers[sim->current_fiber].agent;
+}
+
+int detbus_sim_register_agent(detbus_sim_t *sim, const char *name, const char *domain) {
+    if (!sim || !name || name[0] == '\0') {
+        return DETBUS_ERR_INVALID_ARG;
+    }
+    if (sim->agent_count >= DETBUS_MAX_AGENTS) {
+        return DETBUS_ERR_LIMIT;
+    }
+    detbus_agent_id_t id = (detbus_agent_id_t)sim->agent_count++;
+    detbus_agent_info_t *ai = &sim->agents[id];
+    memset(ai, 0, sizeof(*ai));
+    ai->active = true;
+    ai->health = DETBUS_HEALTH_HEALTHY;
+    snprintf(ai->name, sizeof(ai->name), "%s", name);
+    snprintf(ai->domain, sizeof(ai->domain), "%s", (domain && domain[0]) ? domain : "default");
+    return (int)id;
+}
+
+size_t detbus_sim_agent_count(const detbus_sim_t *sim) {
+    return sim ? sim->agent_count : 0U;
+}
+
+const char *detbus_sim_agent_name(const detbus_sim_t *sim, detbus_agent_id_t agent) {
+    if (!sim || agent >= sim->agent_count || !sim->agents[agent].active) {
+        return "AGENT";
+    }
+    return sim->agents[agent].name;
+}
+
+const char *detbus_sim_agent_domain(const detbus_sim_t *sim, detbus_agent_id_t agent) {
+    if (!sim || agent >= sim->agent_count || !sim->agents[agent].active) {
+        return "default";
+    }
+    return sim->agents[agent].domain;
+}
+
+void detbus_sim_set_agent_health(detbus_sim_t *sim, detbus_agent_id_t agent,
+                                 detbus_health_t health, uint64_t flow_id,
+                                 const char *reason) {
+    if (!sim || agent >= sim->agent_count || !sim->agents[agent].active) {
+        return;
+    }
+    detbus_health_t prev = sim->agents[agent].health;
+    sim->agents[agent].health = health;
+    detbus_trace_record_flow(&sim->trace, DETBUS_TRACE_IP_HEALTH,
+                             agent, sim->current_fiber, flow_id,
+                             (uint64_t)prev, (uint64_t)health, 0U,
+                             (reason && reason[0]) ? reason : detbus_health_str(health));
+}
+
+detbus_health_t detbus_sim_get_agent_health(const detbus_sim_t *sim, detbus_agent_id_t agent) {
+    if (!sim || agent >= sim->agent_count || !sim->agents[agent].active) {
+        return DETBUS_HEALTH_HEALTHY;
+    }
+    return sim->agents[agent].health;
 }
 
 static int spawn_impl(detbus_sim_t *sim, const char *name, detbus_agent_id_t agent,

@@ -4,6 +4,7 @@ build-*/
 *.a
 *.so
 *.json
+!examples/**/*topology*.json
 *.trace
 __pycache__/
 *.pyc

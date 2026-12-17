@@ -51,4 +51,15 @@ jobs:
         run: ctest --test-dir build --output-on-failure -V
 
       - name: Run parallel seed fuzz smoke test
-        run: python3 tools/seed_runner.py --bin ./build/ring_bug_zoo --mode clean --seeds 1000 --jobs 2
+        run: |
+          python3 tools/seed_runner.py --bin ./build/ring_bug_zoo --mode clean --seeds 1000 --jobs 2
+          python3 tools/seed_runner.py --bin ./build/ras_fault_zoo --mode clean --seeds 500 --jobs 2
+
+      - name: Verify RAS interactive HTML topology visualizer
+        run: |
+          ./build/ras_fault_zoo --mode bug1_poison_sdc --seed 1 --trace /tmp/ras_sdc.json || true
+          python3 tools/ras_viz.py \
+            --topology examples/ras_fault_zoo/soc_topology.json \
+            --trace /tmp/ras_sdc.json \
+            --out /tmp/ras_sdc.html
+          test -s /tmp/ras_sdc.html

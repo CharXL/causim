@@ -26,14 +26,14 @@ typedef struct detbus_event {
 
 typedef struct detbus_run_result {
     detbus_status_t status;
-    uint64_t       seed;
-    uint64_t       steps;
-    uint64_t       now_ns;
-    char           reason[256];
+    uint64_t        seed;
+    uint64_t        steps;
+    uint64_t        now_ns;
+    char            reason[256];
 } detbus_run_result_t;
 
 detbus_sim_t   *detbus_sim_create(uint64_t seed, const detbus_config_t *cfg);
-void           detbus_sim_destroy(detbus_sim_t *sim);
+void            detbus_sim_destroy(detbus_sim_t *sim);
 
 detbus_vbus_t    *detbus_sim_vbus(detbus_sim_t *sim);
 detbus_virq_t    *detbus_sim_virq(detbus_sim_t *sim);
@@ -41,19 +41,30 @@ detbus_checker_t *detbus_sim_checker(detbus_sim_t *sim);
 detbus_trace_t   *detbus_sim_trace(detbus_sim_t *sim);
 detbus_prng_t    *detbus_sim_prng(detbus_sim_t *sim);
 
-uint64_t         detbus_sim_seed(const detbus_sim_t *sim);
-uint64_t         detbus_sim_now_ns(const detbus_sim_t *sim);
-uint64_t         detbus_sim_steps(const detbus_sim_t *sim);
+uint64_t          detbus_sim_seed(const detbus_sim_t *sim);
+uint64_t          detbus_sim_now_ns(const detbus_sim_t *sim);
+uint64_t          detbus_sim_steps(const detbus_sim_t *sim);
 detbus_fiber_id_t detbus_sim_current_fiber(const detbus_sim_t *sim);
 detbus_agent_id_t detbus_sim_current_agent(const detbus_sim_t *sim);
 
+/* Dynamic IP module / fault-domain registration (agents 0..3 are pre-registered). */
+int             detbus_sim_register_agent(detbus_sim_t *sim, const char *name,
+                                          const char *domain);
+size_t          detbus_sim_agent_count(const detbus_sim_t *sim);
+const char     *detbus_sim_agent_name(const detbus_sim_t *sim, detbus_agent_id_t agent);
+const char     *detbus_sim_agent_domain(const detbus_sim_t *sim, detbus_agent_id_t agent);
+void            detbus_sim_set_agent_health(detbus_sim_t *sim, detbus_agent_id_t agent,
+                                            detbus_health_t health, uint64_t flow_id,
+                                            const char *reason);
+detbus_health_t detbus_sim_get_agent_health(const detbus_sim_t *sim, detbus_agent_id_t agent);
+
 int detbus_sim_spawn(detbus_sim_t *sim, const char *name, detbus_agent_id_t agent,
-                    detbus_fiber_fn entry, void *arg, size_t stack_size);
+                     detbus_fiber_fn entry, void *arg, size_t stack_size);
 
 /* Daemon fibers (e.g. device firmware loop / IRQ dispatcher) do not prevent normal exit
  * once all non-daemon fibers finish. */
 int detbus_sim_spawn_daemon(detbus_sim_t *sim, const char *name, detbus_agent_id_t agent,
-                           detbus_fiber_fn entry, void *arg, size_t stack_size);
+                            detbus_fiber_fn entry, void *arg, size_t stack_size);
 
 detbus_run_result_t detbus_sim_run(detbus_sim_t *sim);
 
@@ -67,7 +78,7 @@ bool detbus_sim_wait_event(detbus_sim_t *sim, detbus_event_t *ev, uint64_t timeo
 void detbus_sim_signal_event(detbus_sim_t *sim, detbus_event_t *ev);
 
 int  detbus_sim_schedule_timer(detbus_sim_t *sim, uint64_t delay_ns,
-                              detbus_timer_fn cb, void *arg);
+                               detbus_timer_fn cb, void *arg);
 
 void detbus_sim_mark_progress(detbus_sim_t *sim);
 void detbus_sim_fail(detbus_sim_t *sim, detbus_status_t code, const char *fmt, ...);
