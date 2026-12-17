@@ -247,6 +247,73 @@ void detbus_vbus_mmio_write32(detbus_vbus_t *bus, detbus_agent_id_t agent,
     detbus_sim_chaos_point(bus->sim, "mmio_wr");
 }
 
+uint8_t detbus_vbus_mmio_read8(detbus_vbus_t *bus, detbus_agent_id_t agent, uint64_t addr) {
+    uint64_t aligned = addr & ~3ULL;
+    uint32_t shift = (uint32_t)((addr & 3ULL) * 8U);
+    return (uint8_t)((detbus_vbus_mmio_read32(bus, agent, aligned) >> shift) & 0xFFU);
+}
+
+uint16_t detbus_vbus_mmio_read16(detbus_vbus_t *bus, detbus_agent_id_t agent, uint64_t addr) {
+    uint64_t aligned = addr & ~3ULL;
+    uint32_t shift = (uint32_t)((addr & 2ULL) * 8U);
+    return (uint16_t)((detbus_vbus_mmio_read32(bus, agent, aligned) >> shift) & 0xFFFFU);
+}
+
+uint64_t detbus_vbus_mmio_read64(detbus_vbus_t *bus, detbus_agent_id_t agent, uint64_t addr) {
+    uint64_t lo = detbus_vbus_mmio_read32(bus, agent, addr);
+    uint64_t hi = detbus_vbus_mmio_read32(bus, agent, addr + 4U);
+    return lo | (hi << 32);
+}
+
+void detbus_vbus_mmio_write8(detbus_vbus_t *bus, detbus_agent_id_t agent,
+                             uint64_t addr, uint8_t val) {
+    uint64_t aligned = addr & ~3ULL;
+    uint32_t shift = (uint32_t)((addr & 3ULL) * 8U);
+    detbus_mmio_region_t *r = find_mmio(bus, aligned, 4U);
+    if (!r) {
+        detbus_sim_fail(bus->sim, DETBUS_ERR_BOUNDS,
+                        "MMIO write8 out of bounds at 0x%llx", (unsigned long long)addr);
+        return;
+    }
+    uint32_t cur = r->read_cb ? r->read_cb(bus->sim, aligned - r->base_addr, r->ctx) : 0U;
+    uint32_t next = (cur & ~(0xFFU << shift)) | ((uint32_t)val << shift);
+    detbus_vbus_mmio_write32(bus, agent, aligned, next);
+}
+
+void detbus_vbus_mmio_write16(detbus_vbus_t *bus, detbus_agent_id_t agent,
+                              uint64_t addr, uint16_t val) {
+    uint64_t aligned = addr & ~3ULL;
+    uint32_t shift = (uint32_t)((addr & 2ULL) * 8U);
+    detbus_mmio_region_t *r = find_mmio(bus, aligned, 4U);
+    if (!r) {
+        detbus_sim_fail(bus->sim, DETBUS_ERR_BOUNDS,
+                        "MMIO write16 out of bounds at 0x%llx", (unsigned long long)addr);
+        return;
+    }
+    uint32_t cur = r->read_cb ? r->read_cb(bus->sim, aligned - r->base_addr, r->ctx) : 0U;
+    uint32_t next = (cur & ~(0xFFFFU << shift)) | ((uint32_t)val << shift);
+    detbus_vbus_mmio_write32(bus, agent, aligned, next);
+}
+
+void detbus_vbus_mmio_write64(detbus_vbus_t *bus, detbus_agent_id_t agent,
+                              uint64_t addr, uint64_t val) {
+    detbus_vbus_mmio_write32(bus, agent, addr, (uint32_t)(val & 0xFFFFFFFFULL));
+    detbus_vbus_mmio_write32(bus, agent, addr + 4U, (uint32_t)(val >> 32));
+}
+
+void *detbus_vbus_shm_host_ptr(detbus_vbus_t *bus, uint64_t addr, size_t len) {
+    if (!bus || len == 0U) {
+        return NULL;
+    }
+    int ridx = find_shm_idx(bus, addr, len);
+    if (ridx < 0) {
+        return NULL;
+    }
+    detbus_shm_region_t *r = &bus->shm[ridx];
+    size_t off = (size_t)(addr - r->base_addr);
+    return (void *)(r->ram + off);
+}
+
 void detbus_vbus_shm_write(detbus_vbus_t *bus, detbus_agent_id_t agent,
                           uint64_t addr, const void *src, size_t len) {
     if (!bus || !src || len == 0U || agent >= DETBUS_MAX_AGENTS) {

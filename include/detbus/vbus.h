@@ -22,10 +22,24 @@ int detbus_vbus_register_mmio(detbus_vbus_t *bus, const char *name,
 int detbus_vbus_register_shm(detbus_vbus_t *bus, const char *name,
                             uint64_t base_addr, size_t size, bool coherent);
 
-/* MMIO 32-bit read/write with deterministic trace and chaos scheduling point. */
+/* MMIO 8/16/32/64-bit read/write with deterministic trace and chaos scheduling point. */
+uint8_t  detbus_vbus_mmio_read8(detbus_vbus_t *bus, detbus_agent_id_t agent, uint64_t addr);
+uint16_t detbus_vbus_mmio_read16(detbus_vbus_t *bus, detbus_agent_id_t agent, uint64_t addr);
 uint32_t detbus_vbus_mmio_read32(detbus_vbus_t *bus, detbus_agent_id_t agent, uint64_t addr);
+uint64_t detbus_vbus_mmio_read64(detbus_vbus_t *bus, detbus_agent_id_t agent, uint64_t addr);
+
+void     detbus_vbus_mmio_write8(detbus_vbus_t *bus, detbus_agent_id_t agent,
+                                 uint64_t addr, uint8_t val);
+void     detbus_vbus_mmio_write16(detbus_vbus_t *bus, detbus_agent_id_t agent,
+                                  uint64_t addr, uint16_t val);
 void     detbus_vbus_mmio_write32(detbus_vbus_t *bus, detbus_agent_id_t agent,
-                                 uint64_t addr, uint32_t val);
+                                  uint64_t addr, uint32_t val);
+void     detbus_vbus_mmio_write64(detbus_vbus_t *bus, detbus_agent_id_t agent,
+                                  uint64_t addr, uint64_t val);
+
+/* Obtain host backing RAM pointer for a registered SHM region (for 0-modification
+ * firmware using ordinary C struct pointers over MT_NORMAL_NC shared memory). */
+void    *detbus_vbus_shm_host_ptr(detbus_vbus_t *bus, uint64_t addr, size_t len);
 
 /* Shared memory read/write routed through per-agent Store Buffer & Non-Coherent Cache. */
 void detbus_vbus_shm_write(detbus_vbus_t *bus, detbus_agent_id_t agent,

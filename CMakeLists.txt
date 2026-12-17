@@ -41,6 +41,18 @@ if(DETBUS_ENABLE_SANITIZERS)
     target_link_options(detbus PUBLIC -fsanitize=address,undefined)
 endif()
 
+add_library(detbus_zephyr STATIC
+    adapters/zephyr/src/detbus_zephyr_adapter.c
+)
+target_include_directories(detbus_zephyr
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/adapters/zephyr/include>
+)
+target_link_libraries(detbus_zephyr PUBLIC detbus)
+target_compile_options(detbus_zephyr PRIVATE
+    -Wall -Wextra -Werror -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion
+)
+
 if(DETBUS_BUILD_EXAMPLES)
     add_executable(ring_bug_zoo
         examples/ring_bug_zoo/ring_driver.c
@@ -56,6 +68,13 @@ if(DETBUS_BUILD_EXAMPLES)
     )
     target_link_libraries(ras_fault_zoo PRIVATE detbus)
     target_compile_options(ras_fault_zoo PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+    add_executable(zephyr_mbox_demo
+        examples/zephyr_mbox_demo/demo_mbox_fw.c
+        examples/zephyr_mbox_demo/main.c
+    )
+    target_link_libraries(zephyr_mbox_demo PRIVATE detbus_zephyr)
+    target_compile_options(zephyr_mbox_demo PRIVATE -Wall -Wextra -Werror -Wpedantic)
 endif()
 
 if(DETBUS_BUILD_TESTS)
@@ -94,4 +113,15 @@ if(DETBUS_BUILD_TESTS)
         target_compile_options(${t} PRIVATE -Wall -Wextra -Werror -Wpedantic)
         add_test(NAME ${t} COMMAND ${t})
     endforeach()
+
+    add_executable(test_zephyr_adapter
+        tests/test_zephyr_adapter.c
+        examples/zephyr_mbox_demo/demo_mbox_fw.c
+    )
+    target_include_directories(test_zephyr_adapter PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/examples/zephyr_mbox_demo
+    )
+    target_link_libraries(test_zephyr_adapter PRIVATE detbus_zephyr)
+    target_compile_options(test_zephyr_adapter PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    add_test(NAME test_zephyr_adapter COMMAND test_zephyr_adapter)
 endif()

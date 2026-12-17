@@ -54,6 +54,7 @@ jobs:
         run: |
           python3 tools/seed_runner.py --bin ./build/ring_bug_zoo --mode clean --seeds 1000 --jobs 2
           python3 tools/seed_runner.py --bin ./build/ras_fault_zoo --mode clean --seeds 500 --jobs 2
+          python3 tools/seed_runner.py --bin ./build/zephyr_mbox_demo --seeds 20 --jobs 2 --isolate
 
       - name: Verify RAS interactive HTML topology visualizer
         run: |
