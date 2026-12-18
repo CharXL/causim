@@ -3,21 +3,21 @@
 [![CI](https://github.com/CharXL/deterministic-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/CharXL/deterministic-bus/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**`deterministic-bus`** (library & C API prefix: **`detbus`**) is a zero-dependency, pure **C11** Deterministic Simulation Testing (DST) and protocol fuzzing framework for **Host Driver ↔ Device Firmware** control planes and **multi-IP SoC RAS** fault propagation (MMIO, DMA, Ring Buffers, MSI-X IRQs, Hot Reset / TDR, and ECC Poison containment).
+**`deterministic-bus`** (library & C API prefix: **`detbus`**) is a zero-dependency, pure **C11** Deterministic Simulation Testing (DST) chaos bus, hardware fault injector, invariant checker, and causal trace engine for **Host Driver ↔ Device Firmware** control planes and **multi-IP SoC RAS** fault propagation.
 
-Inspired by FoundationDB and TigerBeetle's DST philosophy, `deterministic-bus` compresses multi-day board/emulator heisenbugs into **sub-second, 100% seed-reproducible** single-process runs with **Perfetto** causal timeline waveforms and an **interactive SoC IP topology replayer**.
+Rather than re-implementing fake RTOS headers, `deterministic-bus` delegates real OS and ISA execution to **Zephyr `native_sim`** and **QEMU** while providing the adversarial hardware layer they lack: **weak-memory store buffers, non-coherent DMA cache modeling, deterministic IRQ drops/storms, multi-IP fault propagation, parallel seed fuzzing, and Perfetto causal timelines**.
 
-## Key Capabilities (v0.2)
+See [`docs/PLAN.md`](docs/PLAN.md) for the full architecture and roadmap.
 
-- **Hand-written x86_64 Assembly Fiber Scheduler**: Single-process, zero-wall-clock, `xoshiro256**`-driven cooperative scheduling with automatic GCC/Clang ASan fiber annotations and Hard Deadlock / Livelock detection.
-- **Explicit Weak-Memory & Non-Coherent DMA Model (`detbus_vbus`)**:
-  - **Per-Agent Store Buffer**: Models out-of-order memory visibility and MMIO bypass to catch missing `wmb()` barriers even on an x86 host.
-  - **Per-Agent 64B Non-Coherent Cache**: Catches missing `dma_flush()` / `dma_inv()` and unaligned cache-line **False Sharing** conflicts.
-- **Virtual IRQ Fault Injector (`detbus_virq`)**: Deterministic IRQ delay, vector reordering, packet drop, and interrupt storms, with automatic Perfetto causal flow arrows (`irq_raise → irq_deliver`).
-- **Dynamic Multi-IP Registry & RAS Health Tracking**: Register arbitrary SoC IP blocks (`HBM0`, `DMA_ENG0`, `NPU_CORE0`, `PCIE_EP`, `RAS_FW`, `HOST_KMD`) with fault domains and live health transitions (`HEALTHY → DEGRADED_CE → FAULT_UE → ISOLATED → RESETTING`).
-- **Dual-View Visualization (`detbus_trace` + `tools/ras_viz.py`)**:
-  - **Perfetto UI (`ui.perfetto.dev`)**: Multi-IP swimlanes, cross-IP causal arrows (`ph: "s"/"t"/"f"`), and counter curves (`ph: "C"`).
-  - **Standalone Interactive HTML/SVG Topology Replayer**: Scrub time nanosecond-by-nanosecond to watch IP health colors and Poison/fault propagation across the SoC block diagram offline.
+## Architecture (v0.3): One OS-Agnostic Core, Three Backends
+
+| Component | Path | Purpose |
+|---|---|---|
+| **`libdetbus` Core** | `include/detbus/`, `src/` | Pure ISO C11 PRNG, `vbus` (weak memory & 64B non-coherent cache), `virq` (delay/drop/storm + external sink), `checker` (invariants/FSM/liveness), `trace` (Perfetto JSON), and External-Clock Driven API (`detbus_sim_step_to_ns`) |
+| **Backend 1: Standalone Fibers** | `src/kernel/ctx_x86_64.S` | Fast in-process x86_64 fiber scheduler for pure-C protocol fuzzing & built-in bug zoos (disable with `-DDETBUS_ENABLE_FIBERS=OFF` on non-x86_64 hosts) |
+| **Backend 2: Zephyr `native_sim`** | `backends/zephyr_nsi/` | Standard Zephyr module (`module.yml`, `Kconfig`, `CMakeLists.txt`) bridging `libdetbus` directly into `nsi_hw_scheduler` (`NSI_HW_EVENT`) and `hw_irq_ctrl_set_irq` — **100% real upstream Zephyr, zero fake OS headers** |
+| **Backend 3: QEMU / External Co-Sim** | `backends/qemu_cosim/` | Fixed 72-byte binary lockstep RPC over `AF_UNIX` (`STEP`, `MMIO`, `SHM`, `BARRIER`, `DMA_FLUSH/INV`, synchronous `IRQ` delivery) for QEMU (`-icount`), Renode, or custom emulators |
+| **Tools** | `tools/` | `seed_runner.py` (parallel fuzzing for standalone / `--native-sim` / `--cmd-template` + `--trace-on-fail`) and `ras_viz.py` (interactive offline HTML/SVG SoC topology replayer) |
 
 ## Quick Start (1 Minute)
 
@@ -27,7 +27,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-*(Enable `-DDETBUS_ENABLE_SANITIZERS=ON` on hosts with `libasan`/`libubsan` installed.)*
+*(Enable `-DDETBUS_ENABLE_SANITIZERS=ON` for ASan/UBSan, or `-DDETBUS_ENABLE_FIBERS=OFF` for architecture-independent external-clock-only builds.)*
 
 ### 1. Driver ↔ Firmware Ring Bug Zoo (5 Classic Concurrency Bugs)
 
@@ -60,11 +60,38 @@ python3 tools/ras_viz.py \
 # Other RAS bug modes: bug2_ce_storm_drop_ue | bug3_cascade_reset_fsm | bug4_containment_breach
 ```
 
-### 3. Multi-Core Parallel Seed Fuzzing
+### 3. QEMU / External Emulator Lockstep Co-Sim Demo
+
+```bash
+# Clean two-process AF_UNIX lockstep Co-Sim (handles 25% IRQ drops & 15% storms)
+./build/cosim_qemu_demo --mode clean --fuzz 50
+
+# Catch missing wmb() across separate Guest/Host processes with deterministic seed replay
+./build/cosim_qemu_demo --mode bug_missing_wmb --seed 1 --trace cosim_wmb.json
+
+# Catch dropped-IRQ hang via deterministic livelock detection
+./build/cosim_qemu_demo --mode bug_irq_drop --seed 1 --trace cosim_irq.json
+```
+
+### 4. Integrating with Real Zephyr `native_sim`
+
+Pass `backends/zephyr_nsi` as a Zephyr extra module and enable `CONFIG_DETBUS_NSI=y`:
+
+```bash
+west build -b native_sim/native/64 path/to/your_app -- \
+  -DZEPHYR_EXTRA_MODULES=/path/to/deterministic-bus/backends/zephyr_nsi \
+  -DCONFIG_DETBUS_NSI=y
+
+# Fuzz the real Zephyr native_sim binary in parallel (1 seed per isolated process)
+python3 tools/seed_runner.py --bin ./build/zephyr/zephyr.exe --native-sim --seeds 1000 --trace-on-fail fail.json
+```
+
+### 5. Multi-Core Parallel Seed Fuzzing
 
 ```bash
 python3 tools/seed_runner.py --bin ./build/ring_bug_zoo --mode clean --seeds 2000
 python3 tools/seed_runner.py --bin ./build/ras_fault_zoo --mode clean --seeds 1000
+python3 tools/seed_runner.py --bin ./build/cosim_qemu_demo --mode clean --seeds 200
 ```
 
 ## License

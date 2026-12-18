@@ -1,0 +1,4 @@
+name: detbus_nsi
+build:
+  cmake: .
+  kconfig: Kconfig

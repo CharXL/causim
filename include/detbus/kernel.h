@@ -68,6 +68,15 @@ int detbus_sim_spawn_daemon(detbus_sim_t *sim, const char *name, detbus_agent_id
 
 detbus_run_result_t detbus_sim_run(detbus_sim_t *sim);
 
+/* External-clock / driven mode API (used by Zephyr native_sim and QEMU Co-Sim backends).
+ * Instead of running the internal fiber loop, an external simulator owns virtual time
+ * and advances detbus monotonically in lockstep. */
+uint64_t            detbus_sim_next_event_ns(const detbus_sim_t *sim);
+detbus_status_t     detbus_sim_step_to_ns(detbus_sim_t *sim, uint64_t target_ns);
+bool                detbus_sim_is_failed(const detbus_sim_t *sim);
+detbus_run_result_t detbus_sim_result(const detbus_sim_t *sim);
+void                detbus_sim_set_external_agent(detbus_sim_t *sim, detbus_agent_id_t agent);
+
 void detbus_sim_yield(detbus_sim_t *sim);
 void detbus_sim_chaos_point(detbus_sim_t *sim, const char *tag);
 void detbus_sim_sleep_ns(detbus_sim_t *sim, uint64_t delay_ns);

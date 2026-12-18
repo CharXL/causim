@@ -17,18 +17,27 @@ jobs:
             cc: gcc
             build_type: Release
             sanitizers: "OFF"
+            fibers: "ON"
           - name: gcc-asan-ubsan
             cc: gcc
             build_type: Debug
             sanitizers: "ON"
+            fibers: "ON"
           - name: clang-release
             cc: clang
             build_type: Release
             sanitizers: "OFF"
+            fibers: "ON"
           - name: clang-asan-ubsan
             cc: clang
             build_type: Debug
             sanitizers: "ON"
+            fibers: "ON"
+          - name: gcc-external-clock-only
+            cc: gcc
+            build_type: Release
+            sanitizers: "OFF"
+            fibers: "OFF"
 
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +51,8 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
-            -DDETBUS_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
+            -DDETBUS_ENABLE_SANITIZERS=${{ matrix.sanitizers }} \
+            -DDETBUS_ENABLE_FIBERS=${{ matrix.fibers }}
 
       - name: Build
         run: cmake --build build
@@ -51,12 +61,14 @@ jobs:
         run: ctest --test-dir build --output-on-failure -V
 
       - name: Run parallel seed fuzz smoke test
+        if: matrix.fibers == 'ON'
         run: |
           python3 tools/seed_runner.py --bin ./build/ring_bug_zoo --mode clean --seeds 1000 --jobs 2
           python3 tools/seed_runner.py --bin ./build/ras_fault_zoo --mode clean --seeds 500 --jobs 2
-          python3 tools/seed_runner.py --bin ./build/zephyr_mbox_demo --seeds 20 --jobs 2 --isolate
+          python3 tools/seed_runner.py --bin ./build/cosim_qemu_demo --mode clean --seeds 50 --jobs 2
 
       - name: Verify RAS interactive HTML topology visualizer
+        if: matrix.fibers == 'ON'
         run: |
           ./build/ras_fault_zoo --mode bug1_poison_sdc --seed 1 --trace /tmp/ras_sdc.json || true
           python3 tools/ras_viz.py \

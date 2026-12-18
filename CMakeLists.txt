@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(deterministic-bus VERSION 0.2.0 LANGUAGES C ASM)
+project(deterministic-bus VERSION 0.3.0 LANGUAGES C ASM)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -7,14 +7,10 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 option(DETBUS_ENABLE_SANITIZERS "Enable ASan and UBSan" OFF)
 option(DETBUS_BUILD_TESTS "Build unit tests" ON)
-option(DETBUS_BUILD_EXAMPLES "Build example bug zoos" ON)
+option(DETBUS_BUILD_EXAMPLES "Build example bug zoos & co-sim demo" ON)
+option(DETBUS_ENABLE_FIBERS "Enable built-in x86_64 assembly fiber scheduler" ON)
 
-if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
-    message(FATAL_ERROR "deterministic-bus (detbus) currently supports x86_64 assembly fiber backend only.")
-endif()
-
-add_library(detbus STATIC
-    src/kernel/ctx_x86_64.S
+set(DETBUS_CORE_SOURCES
     src/kernel/prng.c
     src/kernel/sim.c
     src/vbus/vbus.c
@@ -22,6 +18,20 @@ add_library(detbus STATIC
     src/checker/checker.c
     src/trace/trace.c
 )
+
+if(DETBUS_ENABLE_FIBERS)
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        message(FATAL_ERROR
+            "Built-in fiber backend requires x86_64. Pass -DDETBUS_ENABLE_FIBERS=OFF for external-clock mode.")
+    endif()
+    list(APPEND DETBUS_CORE_SOURCES src/kernel/ctx_x86_64.S)
+endif()
+
+add_library(detbus STATIC ${DETBUS_CORE_SOURCES})
+
+if(NOT DETBUS_ENABLE_FIBERS)
+    target_compile_definitions(detbus PUBLIC DETBUS_NO_FIBERS=1)
+endif()
 
 target_include_directories(detbus
     PUBLIC
@@ -41,87 +51,85 @@ if(DETBUS_ENABLE_SANITIZERS)
     target_link_options(detbus PUBLIC -fsanitize=address,undefined)
 endif()
 
-add_library(detbus_zephyr STATIC
-    adapters/zephyr/src/detbus_zephyr_adapter.c
+# Backend 3: Lockstep Co-Sim RPC library for QEMU / Renode / external emulators
+add_library(detbus_cosim STATIC
+    backends/qemu_cosim/src/detbus_cosim.c
 )
-target_include_directories(detbus_zephyr
+target_include_directories(detbus_cosim
     PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/adapters/zephyr/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/backends/qemu_cosim/include>
 )
-target_link_libraries(detbus_zephyr PUBLIC detbus)
-target_compile_options(detbus_zephyr PRIVATE
+target_link_libraries(detbus_cosim PUBLIC detbus)
+target_compile_options(detbus_cosim PRIVATE
     -Wall -Wextra -Werror -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion
 )
 
 if(DETBUS_BUILD_EXAMPLES)
-    add_executable(ring_bug_zoo
-        examples/ring_bug_zoo/ring_driver.c
-        examples/ring_bug_zoo/ring_firmware.c
-        examples/ring_bug_zoo/main.c
-    )
-    target_link_libraries(ring_bug_zoo PRIVATE detbus)
-    target_compile_options(ring_bug_zoo PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    if(DETBUS_ENABLE_FIBERS)
+        add_executable(ring_bug_zoo
+            examples/ring_bug_zoo/ring_driver.c
+            examples/ring_bug_zoo/ring_firmware.c
+            examples/ring_bug_zoo/main.c
+        )
+        target_link_libraries(ring_bug_zoo PRIVATE detbus)
+        target_compile_options(ring_bug_zoo PRIVATE -Wall -Wextra -Werror -Wpedantic)
 
-    add_executable(ras_fault_zoo
-        examples/ras_fault_zoo/ras_sim.c
-        examples/ras_fault_zoo/main.c
-    )
-    target_link_libraries(ras_fault_zoo PRIVATE detbus)
-    target_compile_options(ras_fault_zoo PRIVATE -Wall -Wextra -Werror -Wpedantic)
+        add_executable(ras_fault_zoo
+            examples/ras_fault_zoo/ras_sim.c
+            examples/ras_fault_zoo/main.c
+        )
+        target_link_libraries(ras_fault_zoo PRIVATE detbus)
+        target_compile_options(ras_fault_zoo PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    endif()
 
-    add_executable(zephyr_mbox_demo
-        examples/zephyr_mbox_demo/demo_mbox_fw.c
-        examples/zephyr_mbox_demo/main.c
+    add_executable(cosim_qemu_demo
+        examples/cosim_qemu_demo/main.c
     )
-    target_link_libraries(zephyr_mbox_demo PRIVATE detbus_zephyr)
-    target_compile_options(zephyr_mbox_demo PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(cosim_qemu_demo PRIVATE detbus_cosim)
+    target_compile_options(cosim_qemu_demo PRIVATE -Wall -Wextra -Werror -Wpedantic)
 endif()
 
 if(DETBUS_BUILD_TESTS)
     enable_testing()
 
-    set(DETBUS_TEST_TARGETS
-        test_kernel
-        test_vbus
-        test_virq
-        test_bug_zoo
-        test_ras_zoo
-    )
+    if(DETBUS_ENABLE_FIBERS)
+        set(DETBUS_TEST_TARGETS
+            test_kernel
+            test_vbus
+            test_virq
+            test_bug_zoo
+            test_ras_zoo
+        )
 
-    add_executable(test_kernel tests/test_kernel.c)
-    add_executable(test_vbus tests/test_vbus.c)
-    add_executable(test_virq tests/test_virq.c)
-    add_executable(test_bug_zoo
-        tests/test_bug_zoo.c
-        examples/ring_bug_zoo/ring_driver.c
-        examples/ring_bug_zoo/ring_firmware.c
-    )
-    target_include_directories(test_bug_zoo PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/examples/ring_bug_zoo
-    )
+        add_executable(test_kernel tests/test_kernel.c)
+        add_executable(test_vbus tests/test_vbus.c)
+        add_executable(test_virq tests/test_virq.c)
+        add_executable(test_bug_zoo
+            tests/test_bug_zoo.c
+            examples/ring_bug_zoo/ring_driver.c
+            examples/ring_bug_zoo/ring_firmware.c
+        )
+        target_include_directories(test_bug_zoo PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/examples/ring_bug_zoo
+        )
 
-    add_executable(test_ras_zoo
-        tests/test_ras_zoo.c
-        examples/ras_fault_zoo/ras_sim.c
-    )
-    target_include_directories(test_ras_zoo PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/examples/ras_fault_zoo
-    )
+        add_executable(test_ras_zoo
+            tests/test_ras_zoo.c
+            examples/ras_fault_zoo/ras_sim.c
+        )
+        target_include_directories(test_ras_zoo PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/examples/ras_fault_zoo
+        )
 
-    foreach(t ${DETBUS_TEST_TARGETS})
-        target_link_libraries(${t} PRIVATE detbus)
-        target_compile_options(${t} PRIVATE -Wall -Wextra -Werror -Wpedantic)
-        add_test(NAME ${t} COMMAND ${t})
-    endforeach()
+        foreach(t ${DETBUS_TEST_TARGETS})
+            target_link_libraries(${t} PRIVATE detbus)
+            target_compile_options(${t} PRIVATE -Wall -Wextra -Werror -Wpedantic)
+            add_test(NAME ${t} COMMAND ${t})
+        endforeach()
+    endif()
 
-    add_executable(test_zephyr_adapter
-        tests/test_zephyr_adapter.c
-        examples/zephyr_mbox_demo/demo_mbox_fw.c
-    )
-    target_include_directories(test_zephyr_adapter PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/examples/zephyr_mbox_demo
-    )
-    target_link_libraries(test_zephyr_adapter PRIVATE detbus_zephyr)
-    target_compile_options(test_zephyr_adapter PRIVATE -Wall -Wextra -Werror -Wpedantic)
-    add_test(NAME test_zephyr_adapter COMMAND test_zephyr_adapter)
+    add_executable(test_cosim tests/test_cosim.c)
+    target_link_libraries(test_cosim PRIVATE detbus_cosim)
+    target_compile_options(test_cosim PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    add_test(NAME test_cosim COMMAND test_cosim)
 endif()

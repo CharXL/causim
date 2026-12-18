@@ -9,6 +9,11 @@ extern "C" {
 
 typedef void (*detbus_isr_fn)(detbus_sim_t *sim, uint32_t vector, void *ctx);
 
+/* External IRQ sink callback for simulator backends (e.g. native_sim hw_irq_ctrl_set_irq
+ * or QEMU Co-Sim IRQ_ASSERT). When set, due IRQs are delivered immediately from virtual
+ * timers without requiring the internal fiber IRQ dispatcher. */
+typedef void (*detbus_virq_sink_fn)(detbus_sim_t *sim, uint32_t vector, void *ctx);
+
 typedef struct detbus_irq_fault_cfg {
     uint64_t delay_min_ns;
     uint64_t delay_max_ns;
@@ -38,6 +43,7 @@ typedef struct detbus_irq_stats {
 
 int  detbus_virq_register(detbus_virq_t *virq, uint32_t vector,
                          detbus_isr_fn isr, void *ctx);
+void detbus_virq_set_external_sink(detbus_virq_t *virq, detbus_virq_sink_fn sink, void *ctx);
 void detbus_virq_set_fault_cfg(detbus_virq_t *virq, const detbus_irq_fault_cfg_t *cfg);
 void detbus_virq_mask(detbus_virq_t *virq, uint32_t vector, bool masked);
 void detbus_virq_raise(detbus_virq_t *virq, uint32_t vector);

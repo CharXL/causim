@@ -1,23 +1,64 @@
 #!/usr/bin/env python3
 """Parallel multi-process deterministic Seed runner for detbus targets.
 
-Use --isolate when fuzzing unmodified real firmware containing static global state:
-each seed executes in a fresh child process with clean .data/.bss memory.
+Supports all three execution backends:
+  1. Standalone detbus binaries (--seed N --fuzz K)
+  2. Zephyr native_sim ELF binaries (--native-sim -> --detbus-seed=N, 1 seed/process)
+  3. QEMU Co-Sim wrappers or custom commands (--cmd-template "{bin} --seed {seed}")
 """
 
 import argparse
 import os
+import shlex
 import subprocess
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 
-def run_batch(binary: str, mode: str | None, start_seed: int, count: int) -> tuple[int, str]:
+def build_cmd(
+    binary: str,
+    mode: str | None,
+    start_seed: int,
+    count: int,
+    native_sim: bool,
+    cmd_template: str | None,
+    trace_path: str | None = None,
+) -> list[str]:
+    if cmd_template:
+        rendered = cmd_template.format(
+            bin=binary,
+            mode=mode or "",
+            seed=start_seed,
+            count=count,
+            trace=trace_path or "",
+        )
+        return shlex.split(rendered)
+
+    if native_sim:
+        cmd = [binary, f"--detbus-seed={start_seed}"]
+        if trace_path:
+            cmd.append(f"--detbus-trace={trace_path}")
+        return cmd
+
     cmd = [binary]
     if mode:
         cmd.extend(["--mode", mode])
     cmd.extend(["--seed", str(start_seed), "--fuzz", str(count)])
+    if trace_path:
+        cmd.extend(["--trace", trace_path])
+    return cmd
+
+
+def run_batch(
+    binary: str,
+    mode: str | None,
+    start_seed: int,
+    count: int,
+    native_sim: bool,
+    cmd_template: str | None,
+) -> tuple[int, str]:
+    cmd = build_cmd(binary, mode, start_seed, count, native_sim, cmd_template)
     proc = subprocess.run(cmd, capture_output=True, text=True)
     return proc.returncode, proc.stdout + proc.stderr
 
@@ -33,12 +74,29 @@ def main() -> int:
     parser.add_argument(
         "--isolate",
         action="store_true",
-        help="Run 1 seed per fresh process (isolates static globals in unmodified real firmware)",
+        help="Run 1 seed per fresh process (isolates static globals in firmware binaries)",
+    )
+    parser.add_argument(
+        "--native-sim",
+        action="store_true",
+        help="Invoke a Zephyr native_sim binary using --detbus-seed=<N> (implies --isolate)",
+    )
+    parser.add_argument(
+        "--cmd-template",
+        default="",
+        help="Custom command template with {bin}, {seed}, {count}, {mode}, {trace}",
+    )
+    parser.add_argument(
+        "--trace-on-fail",
+        default="",
+        help="Re-run the first failing seed and write a Perfetto JSON trace to this path",
     )
     args = parser.parse_args()
 
-    batch_size = 1 if args.isolate else max(1, args.batch)
+    isolate = args.isolate or args.native_sim or bool(args.cmd_template)
+    batch_size = 1 if isolate else max(1, args.batch)
     mode = args.mode if args.mode else None
+    cmd_template = args.cmd_template if args.cmd_template else None
 
     t0 = time.monotonic()
     batches = []
@@ -55,7 +113,7 @@ def main() -> int:
 
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
         futs = {
-            pool.submit(run_batch, args.bin, mode, s, n): (s, n)
+            pool.submit(run_batch, args.bin, mode, s, n, args.native_sim, cmd_template): (s, n)
             for s, n in batches
         }
         for fut in as_completed(futs):
@@ -67,7 +125,7 @@ def main() -> int:
 
     elapsed = time.monotonic() - t0
     rate = completed_seeds / elapsed if elapsed > 0 else 0.0
-    iso_tag = " isolated=on" if args.isolate else ""
+    iso_tag = " isolated=on" if isolate else ""
     mode_tag = f" mode={mode}" if mode else ""
     print(
         f"[detbus seed_runner]{mode_tag}{iso_tag} seeds={completed_seeds} "
@@ -75,8 +133,16 @@ def main() -> int:
         f"failed_batches={len(failures)}"
     )
     if failures:
-        print("\nFirst failure:")
-        print(failures[0][1])
+        failures.sort(key=lambda item: item[0])
+        first_seed, first_out = failures[0]
+        print(f"\nFirst failure (batch start seed={first_seed}):")
+        print(first_out)
+        if args.trace_on_fail:
+            repro_cmd = build_cmd(
+                args.bin, mode, first_seed, 1, args.native_sim, cmd_template, args.trace_on_fail
+            )
+            subprocess.run(repro_cmd, capture_output=True, text=True)
+            print(f"[detbus seed_runner] Repro trace saved to {args.trace_on_fail}")
         return 1
     return 0
 

@@ -2,7 +2,9 @@
 #define DETBUS_INTERNAL_H
 
 #include "detbus/detbus.h"
+#ifndef DETBUS_NO_FIBERS
 #include "kernel/ctx.h"
+#endif
 
 #define DETBUS_MAX_TIMERS       256U
 #define DETBUS_MAX_STORE_BUF    128U
@@ -35,7 +37,9 @@ typedef struct detbus_fiber {
     void                *arg;
     uint8_t             *stack_base;
     size_t               stack_size;
+#ifndef DETBUS_NO_FIBERS
     detbus_ctx_t         ctx;
+#endif
     void                *asan_fake_stack;
     uint64_t             wake_ns;
     bool                 has_timeout;
@@ -134,6 +138,8 @@ struct detbus_virq {
     detbus_irq_pending_slot_t  timer_slots[DETBUS_MAX_TIMERS];
     detbus_event_t             q_ev;
     bool                       dispatcher_spawned;
+    detbus_virq_sink_fn        external_sink;
+    void                      *external_sink_ctx;
 };
 
 typedef struct detbus_invariant_entry {
@@ -175,11 +181,14 @@ struct detbus_sim {
     uint64_t            last_progress_step;
     bool                in_fiber;
     detbus_fiber_id_t   current_fiber;
+    detbus_agent_id_t   external_agent;
 
     detbus_agent_info_t agents[DETBUS_MAX_AGENTS];
     size_t              agent_count;
 
+#ifndef DETBUS_NO_FIBERS
     detbus_ctx_t        sched_ctx;
+#endif
     void               *sched_asan_fake_stack;
     const void         *sched_stack_bottom;
     size_t              sched_stack_size;

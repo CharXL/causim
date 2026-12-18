@@ -1,0 +1,86 @@
+# `deterministic-bus` (`detbus`) Architecture & Roadmap Plan
+
+## 1. Core Thesis & Architectural Pivot
+
+### What `deterministic-bus` Is **Not**
+- **Not a fake RTOS / OS re-implementation.** Maintaining hand-written RTOS shim headers (e.g. re-implementing Zephyr's `k_work_q`, `logging`, `shell`, `drivers`, `devicetree`) creates two severe problems:
+  1. **Behavioral drift & endless maintenance**: every newly tested subsystem forces re-faking more OS internals while missing real priority preemption, deferred threads, Kconfig, and Devicetree semantics.
+  2. **API-fingerprint coupling**: sparse fake headers inevitably mirror whatever subsystems a single downstream firmware uses.
+
+### What `deterministic-bus` **Is**
+- **An OS-agnostic Deterministic Simulation Testing (DST) chaos bus, hardware fault injector, invariant checker, and causal trace engine** designed to sit **on top of real firmware simulators (`native_sim` and QEMU)** — filling the gap between basic functional `ztest` suites and true Antithesis/FoundationDB-style adversarial verification for SoC firmware.
+
+| Layer | Responsibility | Examples |
+|---|---|---|
+| **Execution Base** (delegated) | Run 100% real unmodified OS, drivers, Kconfig/DTS, or ARM64/RISC-V ELF | Zephyr `native_sim`, QEMU (`-icount`), Renode, or standalone C11 fibers |
+| **`libdetbus` Core** (this repo) | Hostile external world, weak-memory/non-coherent DMA bus (`vbus`), IRQ fault injection (`virq`), cross-boundary invariants & liveness (`checker`), deterministic `xoshiro256**` PRNG, Perfetto causal timeline (`trace`) | `src/kernel/`, `src/vbus/`, `src/virq/`, `src/checker/`, `src/trace/` |
+| **Execution Backends** (this repo) | Thin, zero-leak bridges connecting real simulators to `libdetbus` in lockstep virtual time | `backends/zephyr_nsi/`, `backends/qemu_cosim/`, built-in x86_64 fibers |
+| **Fuzzing & Analysis Tools** (this repo) | Parallel multi-process seed exploration, failure reproduction/shrinking, interactive SoC RAS topology replay | `tools/seed_runner.py`, `tools/ras_viz.py` |
+
+---
+
+## 2. Three Execution Backends Over One OS-Agnostic Core
+
+```
+                    +-------------------------------------------+
+                    |       libdetbus Core (ISO C11, 0 deps)    |
+                    |  prng | vbus | virq | checker | trace     |
+                    |  + External-Clock API: step_to_ns()       |
+                    |  + External IRQ Sink: set_external_sink() |
+                    +------+----------------+-------------------+
+                           |                |                |
+        +------------------+        +-------+--------+       +-------------------+
+        |                           |                |                           |
++-------v--------+        +---------v---------+      +-----------v---------------+
+| Backend 1:     |        | Backend 2:        |      | Backend 3:                |
+| Standalone     |        | Zephyr native_sim |      | QEMU / External Co-Sim    |
+| x86_64 Fibers  |        | (NSI Module)      |      | (AF_UNIX Lockstep RPC)    |
++----------------+        +-------------------+      +---------------------------+
+| Pure-C algos,  |        | Primary Fuzzing   |      | Full ISA / ELF / SMP /    |
+| protocol zoos  |        | Engine for Zephyr |      | GIC / MMU / BL31 / SMC    |
+| 1.5k-3k sim/s  |        | 300-1.5k sim/s    |      | 1-100 sim/s (+snapshots)  |
+|                |        | 100% real Zephyr  |      | OS-agnostic (Zephyr/Linux |
+|                |        | 0 fake OS headers |      | /FreeRTOS/bare-metal)     |
++----------------+        +-------------------+      +---------------------------+
+```
+
+### Why Both `native_sim` and QEMU?
+- **`native_sim` (`backends/zephyr_nsi/`) is the high-throughput fuzzing workhorse**:
+  - Compiles **100% real upstream Zephyr** (real kernel, `logging`, `shell`, `flash_simulator`, Kconfig, DTS) into a native POSIX ELF.
+  - `nsi_hw_scheduler` is inherently a single-threaded discrete-event virtual clock, giving **strict 100% seed determinism**.
+  - Runs **300–1,500 sims/sec** across cores using per-seed process isolation (`--native-sim` in `tools/seed_runner.py`).
+- **QEMU Co-Sim (`backends/qemu_cosim/`) is the full-system binary verification layer**:
+  - Runs the **exact target-ISA ELF** (e.g. ARM64 Cortex-A55, GICv3, MMU, BL31/SMC, multi-core SMP, real hardware drivers).
+  - Completely OS-agnostic: communicates via a fixed 72-byte little-endian binary RPC over `AF_UNIX` with synchronous lockstep virtual clock (`STEP`) and inline IRQ vector delivery (zero async socket races).
+
+---
+
+## 3. Milestone Roadmap
+
+### v0.3 (Delivered Now)
+- [x] Retire hand-written fake-OS Zephyr shim (`adapters/zephyr/`) completely — zero OS-header drift, zero downstream fingerprinting.
+- [x] Extend `libdetbus` Core with **External-Clock Driven Mode** (`detbus_sim_next_event_ns`, `detbus_sim_step_to_ns`, `detbus_sim_is_failed`, `detbus_sim_result`, `detbus_sim_set_external_agent`) and **External IRQ Sink** (`detbus_virq_set_external_sink`).
+- [x] Support `-DDETBUS_ENABLE_FIBERS=OFF` (`DETBUS_NO_FIBERS=1`) so `libdetbus` compiles cleanly on any CPU architecture without x86_64 assembly.
+- [x] Ship **Backend 2: Zephyr `native_sim` Module** (`backends/zephyr_nsi/`): `module.yml`, `Kconfig`, `CMakeLists.txt`, `NSI_HW_EVENT` + `hw_irq_ctrl_set_irq` + `--detbus-seed` / `--detbus-trace` CLI bridge.
+- [x] Ship **Backend 3: QEMU / External Emulator Lockstep Co-Sim Engine** (`backends/qemu_cosim/`): 72-byte deterministic binary wire protocol, server + client C11 library, 2-process `cosim_qemu_demo`, and `test_cosim` CTest suite.
+- [x] Upgrade `tools/seed_runner.py` with `--native-sim`, `--cmd-template`, and `--trace-on-fail` automatic Perfetto trace capture.
+
+### v0.4 (Next — Real Emulator Integration & Fast Reset)
+- [ ] **Upstream QEMU Reference Device & Bridge**:
+  - Provide a minimal, upstream-compatible QEMU `qtest` / virtual PCI/MMIO Co-Sim adapter targeting standard `qemu_cortex_a53` (no proprietary boards in this repo), enforcing deterministic `-icount` lockstep.
+- [ ] **Fast Post-Boot Snapshot Reset for QEMU**:
+  - Boot firmware once to ready state, save VM snapshot, and restore per seed to lift QEMU fuzz throughput from ~3 sims/sec to ~20–100 sims/sec.
+- [ ] **End-to-End `native_sim` Sample App**:
+  - Add a self-contained Zephyr `native_sim/native/64` sample under `examples/zephyr_nsi_demo/` (real `k_thread` + `IRQ_CONNECT` + `detbus_nsi_bind_irq` + `detbus_vbus`) verified in CI with Zephyr Twister.
+- [ ] **Shared-Memory `mmap` / `memfd` Fast Path for Co-Sim**:
+  - Add optional zero-copy shared RAM region mapping alongside the RPC control channel for high-bandwidth DMA/ring fuzzing.
+
+### v0.5 (High-Leverage Reusable DST Primitives)
+- [ ] **Fault-Sequence Shrinking (Delta Debugging)**:
+  - Record an explicit fault decision log per seed (IRQ drops, storms, reorder picks, injected error returns) and automatically minimize a failing 5,000-step seed down to the smallest reproducing fault sequence.
+- [ ] **Built-In Reusable Host↔Device Protocol & Hardware Fault Models**:
+  - Flash power-loss tear & bit-flip fault model;
+  - Generic circular-ring producer/consumer invariant checker (wrap-around overrun, torn descriptor, monotonic sequence, 1:1 request-reply pairing);
+  - Resource-pool starvation & cross-domain backpressure watchdog.
+- [ ] **Coverage / State-Space Guided Seed Scheduling**:
+  - Feed branch/edge coverage or firmware FSM state transitions back into `seed_runner.py` to prioritize seeds exploring novel fault combinations.

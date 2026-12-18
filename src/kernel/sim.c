@@ -52,6 +52,7 @@ static void init_builtin_agents(detbus_sim_t *sim) {
     }
 }
 
+#ifndef DETBUS_NO_FIBERS
 static void fiber_trampoline_c(void *arg1, void *arg2) {
     detbus_sim_t *sim = (detbus_sim_t *)arg1;
     detbus_fiber_t *f = (detbus_fiber_t *)arg2;
@@ -87,6 +88,7 @@ static void switch_to_fiber(detbus_sim_t *sim, detbus_fiber_t *f) {
 
     sim->in_fiber = false;
 }
+#endif /* DETBUS_NO_FIBERS */
 
 detbus_sim_t *detbus_sim_create(uint64_t seed, const detbus_config_t *cfg) {
     detbus_sim_t *sim = (detbus_sim_t *)calloc(1, sizeof(*sim));
@@ -138,10 +140,20 @@ uint64_t         detbus_sim_steps(const detbus_sim_t *sim)         { return sim-
 detbus_fiber_id_t detbus_sim_current_fiber(const detbus_sim_t *sim) { return sim->current_fiber; }
 
 detbus_agent_id_t detbus_sim_current_agent(const detbus_sim_t *sim) {
-    if (!sim->in_fiber || sim->current_fiber >= sim->fiber_count) {
+    if (!sim) {
         return DETBUS_AGENT_HOST;
     }
+    if (!sim->in_fiber || sim->current_fiber >= sim->fiber_count) {
+        return sim->external_agent;
+    }
     return sim->fibers[sim->current_fiber].agent;
+}
+
+void detbus_sim_set_external_agent(detbus_sim_t *sim, detbus_agent_id_t agent) {
+    if (!sim || agent >= sim->agent_count) {
+        return;
+    }
+    sim->external_agent = agent;
 }
 
 int detbus_sim_register_agent(detbus_sim_t *sim, const char *name, const char *domain) {
@@ -202,11 +214,18 @@ detbus_health_t detbus_sim_get_agent_health(const detbus_sim_t *sim, detbus_agen
 
 static int spawn_impl(detbus_sim_t *sim, const char *name, detbus_agent_id_t agent,
                       detbus_fiber_fn entry, void *arg, size_t stack_size, bool is_daemon) {
+#ifdef DETBUS_NO_FIBERS
+    (void)sim;
+    (void)name;
+    (void)agent;
+    (void)entry;
+    (void)arg;
+    (void)stack_size;
+    (void)is_daemon;
+    return DETBUS_ERR_INVALID_ARG;
+#else
     if (!sim || !entry || agent >= DETBUS_MAX_AGENTS) {
         return DETBUS_ERR_INVALID_ARG;
-    }
-    if (sim->fiber_count >= DETBUS_MAX_FIBERS) {
-        return DETBUS_ERR_LIMIT;
     }
     if (stack_size == 0) {
         stack_size = DETBUS_DEFAULT_STACK_SZ;
@@ -214,12 +233,30 @@ static int spawn_impl(detbus_sim_t *sim, const char *name, detbus_agent_id_t age
     /* Round up stack size to 16-byte multiple. */
     stack_size = (stack_size + 15U) & ~(size_t)15U;
 
+    /* Reuse any exited fiber slot before allocating a new slot. */
+    detbus_fiber_id_t id = DETBUS_MAX_FIBERS;
+    for (size_t i = 0; i < sim->fiber_count; ++i) {
+        if (sim->fibers[i].state == DETBUS_FIBER_FINISHED &&
+            (!sim->in_fiber || i != sim->current_fiber)) {
+            id = (detbus_fiber_id_t)i;
+            break;
+        }
+    }
+    if (id == DETBUS_MAX_FIBERS) {
+        if (sim->fiber_count >= DETBUS_MAX_FIBERS) {
+            return DETBUS_ERR_LIMIT;
+        }
+        id = (detbus_fiber_id_t)sim->fiber_count++;
+    } else {
+        free(sim->fibers[id].stack_base);
+        sim->fibers[id].stack_base = NULL;
+    }
+
     uint8_t *stack = (uint8_t *)malloc(stack_size);
     if (!stack) {
         return DETBUS_ERR_NO_MEM;
     }
 
-    detbus_fiber_id_t id = (detbus_fiber_id_t)sim->fiber_count++;
     detbus_fiber_t *f = &sim->fibers[id];
     memset(f, 0, sizeof(*f));
     f->id = id;
@@ -234,6 +271,7 @@ static int spawn_impl(detbus_sim_t *sim, const char *name, detbus_agent_id_t age
 
     detbus_ctx_init(&f->ctx, stack, stack_size, fiber_trampoline_c, sim, f);
     return (int)id;
+#endif
 }
 
 int detbus_sim_spawn(detbus_sim_t *sim, const char *name, detbus_agent_id_t agent,
@@ -247,6 +285,9 @@ int detbus_sim_spawn_daemon(detbus_sim_t *sim, const char *name, detbus_agent_id
 }
 
 void detbus_sim_yield(detbus_sim_t *sim) {
+#ifdef DETBUS_NO_FIBERS
+    (void)sim;
+#else
     if (!sim || !sim->in_fiber) {
         return;
     }
@@ -255,6 +296,7 @@ void detbus_sim_yield(detbus_sim_t *sim) {
         f->state = DETBUS_FIBER_READY;
     }
     switch_to_scheduler(sim);
+#endif
 }
 
 void detbus_sim_chaos_point(detbus_sim_t *sim, const char *tag) {
@@ -268,6 +310,10 @@ void detbus_sim_chaos_point(detbus_sim_t *sim, const char *tag) {
 }
 
 void detbus_sim_sleep_ns(detbus_sim_t *sim, uint64_t delay_ns) {
+#ifdef DETBUS_NO_FIBERS
+    (void)sim;
+    (void)delay_ns;
+#else
     if (!sim || !sim->in_fiber) {
         return;
     }
@@ -276,6 +322,7 @@ void detbus_sim_sleep_ns(detbus_sim_t *sim, uint64_t delay_ns) {
     f->wake_ns = sim->now_ns + delay_ns;
     f->has_timeout = true;
     switch_to_scheduler(sim);
+#endif
 }
 
 void detbus_event_init(detbus_event_t *ev) {
@@ -287,6 +334,12 @@ void detbus_event_init(detbus_event_t *ev) {
 }
 
 bool detbus_sim_wait_event(detbus_sim_t *sim, detbus_event_t *ev, uint64_t timeout_ns) {
+#ifdef DETBUS_NO_FIBERS
+    (void)sim;
+    (void)ev;
+    (void)timeout_ns;
+    return false;
+#else
     if (!sim || !ev || !sim->in_fiber) {
         return false;
     }
@@ -311,6 +364,7 @@ bool detbus_sim_wait_event(detbus_sim_t *sim, detbus_event_t *ev, uint64_t timeo
 
     switch_to_scheduler(sim);
     return !f->timed_out;
+#endif
 }
 
 void detbus_sim_signal_event(detbus_sim_t *sim, detbus_event_t *ev) {
@@ -390,10 +444,124 @@ void detbus_sim_fail(detbus_sim_t *sim, detbus_status_t code, const char *fmt, .
                        sim->fail_reason);
 
     if (sim->in_fiber) {
+#ifndef DETBUS_NO_FIBERS
         switch_to_scheduler(sim);
+#endif
     }
 }
 
+bool detbus_sim_is_failed(const detbus_sim_t *sim) {
+    return sim ? sim->failed : true;
+}
+
+detbus_run_result_t detbus_sim_result(const detbus_sim_t *sim) {
+    detbus_run_result_t res;
+    memset(&res, 0, sizeof(res));
+    if (!sim) {
+        res.status = DETBUS_ERR_INVALID_ARG;
+        snprintf(res.reason, sizeof(res.reason), "sim is NULL");
+        return res;
+    }
+    res.status = sim->failed ? sim->fail_status : DETBUS_OK;
+    res.seed = sim->seed;
+    res.steps = sim->steps;
+    res.now_ns = sim->now_ns;
+    if (sim->failed) {
+        snprintf(res.reason, sizeof(res.reason), "%s", sim->fail_reason);
+    } else {
+        snprintf(res.reason, sizeof(res.reason), "PASS");
+    }
+    return res;
+}
+
+uint64_t detbus_sim_next_event_ns(const detbus_sim_t *sim) {
+    if (!sim) {
+        return UINT64_MAX;
+    }
+    uint64_t best = UINT64_MAX;
+    for (size_t i = 0; i < DETBUS_MAX_TIMERS; ++i) {
+        if (sim->timers[i].active && sim->timers[i].fire_ns < best) {
+            best = sim->timers[i].fire_ns;
+        }
+    }
+    return best;
+}
+
+detbus_status_t detbus_sim_step_to_ns(detbus_sim_t *sim, uint64_t target_ns) {
+    if (!sim) {
+        return DETBUS_ERR_INVALID_ARG;
+    }
+    if (sim->failed) {
+        return sim->fail_status;
+    }
+
+    /* Advance deterministically through every timer firing <= target_ns. */
+    while (!sim->failed) {
+        int best = -1;
+        for (size_t i = 0; i < DETBUS_MAX_TIMERS; ++i) {
+            if (!sim->timers[i].active || sim->timers[i].fire_ns > target_ns) {
+                continue;
+            }
+            if (best < 0 ||
+                sim->timers[i].fire_ns < sim->timers[best].fire_ns ||
+                (sim->timers[i].fire_ns == sim->timers[best].fire_ns &&
+                 sim->timers[i].seq < sim->timers[best].seq)) {
+                best = (int)i;
+            }
+        }
+        if (best < 0) {
+            break;
+        }
+
+        if (sim->timers[best].fire_ns > sim->now_ns) {
+            sim->now_ns = sim->timers[best].fire_ns;
+        }
+        detbus_timer_fn cb = sim->timers[best].cb;
+        void *arg = sim->timers[best].arg;
+        sim->timers[best].active = false;
+        cb(sim, arg);
+        if (sim->failed) {
+            break;
+        }
+
+        detbus_vbus_chaos_tick(&sim->vbus);
+        if (sim->failed) {
+            break;
+        }
+        if (!detbus_checker_verify_all(&sim->checker)) {
+            break;
+        }
+    }
+
+    if (!sim->failed) {
+        if (target_ns > sim->now_ns) {
+            sim->now_ns = target_ns;
+        }
+        detbus_vbus_chaos_tick(&sim->vbus);
+    }
+
+    if (!sim->failed) {
+        (void)detbus_checker_verify_all(&sim->checker);
+    }
+
+    if (!sim->failed) {
+        sim->steps++;
+        if (sim->cfg.livelock_step_limit > 0U &&
+            (sim->steps - sim->last_progress_step) >= sim->cfg.livelock_step_limit) {
+            detbus_sim_fail(sim, DETBUS_ERR_LIVELOCK,
+                           "Livelock: no progress for %llu steps",
+                           (unsigned long long)sim->cfg.livelock_step_limit);
+        } else if (sim->cfg.max_steps > 0U && sim->steps >= sim->cfg.max_steps) {
+            detbus_sim_fail(sim, DETBUS_ERR_LIVELOCK,
+                           "Step limit reached (%llu steps)",
+                           (unsigned long long)sim->cfg.max_steps);
+        }
+    }
+
+    return sim->failed ? sim->fail_status : DETBUS_OK;
+}
+
+#ifndef DETBUS_NO_FIBERS
 static bool all_non_daemon_finished(const detbus_sim_t *sim) {
     bool has_non_daemon = false;
     for (size_t i = 0; i < sim->fiber_count; ++i) {
@@ -559,14 +727,16 @@ detbus_run_result_t detbus_sim_run(detbus_sim_t *sim) {
         }
     }
 
-    res.status = sim->failed ? sim->fail_status : DETBUS_OK;
-    res.seed = sim->seed;
-    res.steps = sim->steps;
-    res.now_ns = sim->now_ns;
-    if (sim->failed) {
-        snprintf(res.reason, sizeof(res.reason), "%s", sim->fail_reason);
-    } else {
-        snprintf(res.reason, sizeof(res.reason), "PASS");
+    return detbus_sim_result(sim);
+}
+#else
+detbus_run_result_t detbus_sim_run(detbus_sim_t *sim) {
+    detbus_run_result_t res = detbus_sim_result(sim);
+    if (sim && !sim->failed) {
+        res.status = DETBUS_ERR_INVALID_ARG;
+        snprintf(res.reason, sizeof(res.reason),
+                 "detbus_sim_run requires fiber backend; use detbus_sim_step_to_ns");
     }
     return res;
 }
+#endif /* DETBUS_NO_FIBERS */

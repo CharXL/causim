@@ -3,7 +3,44 @@
 #include <stdio.h>
 #include <string.h>
 
+static void deliver_irq_now(detbus_virq_t *virq, uint32_t vector, uint64_t flow_id) {
+    detbus_sim_t *sim = virq->sim;
+    if (vector >= DETBUS_MAX_IRQ_VECTORS) {
+        return;
+    }
+    if (!virq->external_sink && !virq->vectors[vector].registered) {
+        return;
+    }
+    if (virq->vectors[vector].masked) {
+        virq->vectors[vector].pending_masked = true;
+        virq->vectors[vector].masked_flow_id = flow_id;
+        return;
+    }
+
+    virq->stats.delivered++;
+    detbus_trace_record_flow(&sim->trace, DETBUS_TRACE_IRQ_DELIVER,
+                             DETBUS_AGENT_IRQ, sim->current_fiber,
+                             flow_id, vector, virq->stats.delivered,
+                             0U, "irq_deliver");
+    if (flow_id != 0U) {
+        char flabel[32];
+        snprintf(flabel, sizeof(flabel), "irq_vec_%u", vector);
+        detbus_trace_flow_end(&sim->trace, flow_id, DETBUS_AGENT_IRQ, flabel);
+    }
+
+    if (virq->external_sink) {
+        virq->external_sink(sim, vector, virq->external_sink_ctx);
+    }
+    if (virq->vectors[vector].registered && virq->vectors[vector].isr) {
+        virq->vectors[vector].isr(sim, vector, virq->vectors[vector].ctx);
+    }
+}
+
 static void irq_enqueue(detbus_virq_t *virq, uint32_t vector, uint64_t flow_id) {
+    if (virq->external_sink) {
+        deliver_irq_now(virq, vector, flow_id);
+        return;
+    }
     if (virq->q_count >= DETBUS_MAX_IRQ_QUEUE) {
         return;
     }
@@ -53,27 +90,7 @@ static void irq_dispatcher_fiber(detbus_sim_t *sim, void *arg) {
         virq->q_head = (virq->q_head + 1U) % DETBUS_MAX_IRQ_QUEUE;
         virq->q_count--;
 
-        if (msg.vector >= DETBUS_MAX_IRQ_VECTORS || !virq->vectors[msg.vector].registered) {
-            continue;
-        }
-        if (virq->vectors[msg.vector].masked) {
-            virq->vectors[msg.vector].pending_masked = true;
-            virq->vectors[msg.vector].masked_flow_id = msg.flow_id;
-            continue;
-        }
-
-        virq->stats.delivered++;
-        detbus_trace_record_flow(&sim->trace, DETBUS_TRACE_IRQ_DELIVER,
-                                 DETBUS_AGENT_IRQ, sim->current_fiber,
-                                 msg.flow_id, msg.vector, virq->stats.delivered,
-                                 0U, "irq_deliver");
-        if (msg.flow_id != 0U) {
-            char flabel[32];
-            snprintf(flabel, sizeof(flabel), "irq_vec_%u", msg.vector);
-            detbus_trace_flow_end(&sim->trace, msg.flow_id, DETBUS_AGENT_IRQ, flabel);
-        }
-
-        virq->vectors[msg.vector].isr(sim, msg.vector, virq->vectors[msg.vector].ctx);
+        deliver_irq_now(virq, msg.vector, msg.flow_id);
         detbus_sim_yield(sim);
     }
 }
@@ -86,9 +103,13 @@ void detbus_virq_init(detbus_virq_t *virq, detbus_sim_t *sim) {
 }
 
 void detbus_virq_ensure_dispatcher(detbus_virq_t *virq) {
-    if (!virq || virq->dispatcher_spawned) {
+    if (!virq || virq->dispatcher_spawned || virq->external_sink) {
         return;
     }
+#ifdef DETBUS_NO_FIBERS
+    (void)irq_dispatcher_fiber;
+    return;
+#else
     bool any_registered = false;
     for (size_t i = 0; i < DETBUS_MAX_IRQ_VECTORS; ++i) {
         if (virq->vectors[i].registered) {
@@ -101,6 +122,15 @@ void detbus_virq_ensure_dispatcher(detbus_virq_t *virq) {
         (void)detbus_sim_spawn_daemon(virq->sim, "irq_dispatch", DETBUS_AGENT_IRQ,
                                       irq_dispatcher_fiber, virq, 0U);
     }
+#endif
+}
+
+void detbus_virq_set_external_sink(detbus_virq_t *virq, detbus_virq_sink_fn sink, void *ctx) {
+    if (!virq) {
+        return;
+    }
+    virq->external_sink = sink;
+    virq->external_sink_ctx = ctx;
 }
 
 int detbus_virq_register(detbus_virq_t *virq, uint32_t vector,
@@ -114,6 +144,7 @@ int detbus_virq_register(detbus_virq_t *virq, uint32_t vector,
     virq->vectors[vector].masked_flow_id = 0U;
     virq->vectors[vector].isr = isr;
     virq->vectors[vector].ctx = ctx;
+    detbus_virq_ensure_dispatcher(virq);
     return DETBUS_OK;
 }
 
