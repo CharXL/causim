@@ -215,6 +215,11 @@ def main() -> int:
     )
     parser.add_argument("--out-report", default="", help="Write shrunk JSON report here")
     parser.add_argument("--out-trace", default="", help="Write shrunk Perfetto trace here")
+    parser.add_argument(
+        "--out-script",
+        default="",
+        help="Write a replayable causim.regression.v1 .script JSON file here",
+    )
     args = parser.parse_args()
 
     with open(args.report, "r", encoding="utf-8") as fp:
@@ -264,6 +269,25 @@ def main() -> int:
     print(f"  actions    : [{', '.join(named)}]")
     if final_reason:
         print(f"  reason     : {final_reason.splitlines()[0]}")
+
+    if args.out_script:
+        reg_doc = {
+            "schema": "causim.regression.v1",
+            "seed": seed,
+            "backend": "zephyr-nsi" if args.native_sim else ("custom" if cmd_template else "standalone"),
+            "mode": mode or "",
+            "script": shrunk,
+            "script_csv": format_script_csv(shrunk),
+            "actions": named,
+            "original_steps": len(initial_script),
+            "shrunk_steps": len(shrunk),
+            "reason": final_reason.splitlines()[0] if final_reason else "",
+        }
+        os.makedirs(os.path.dirname(os.path.abspath(args.out_script)), exist_ok=True)
+        with open(args.out_script, "w", encoding="utf-8") as fp:
+            json.dump(reg_doc, fp, indent=2)
+            fp.write("\n")
+        print(f"  out_script : {args.out_script}")
 
     if args.out_report or args.out_trace:
         cmd = build_cmd(

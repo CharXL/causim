@@ -19,9 +19,25 @@ Rather than re-implementing fake RTOS headers, **Causim** delegates real OS and 
 | **Backend 1: Standalone Fibers** | `src/kernel/ctx_x86_64.S` | Fast in-process x86_64 fiber scheduler for pure-C protocol fuzzing & built-in bug zoos (disable with `-DCAUSIM_ENABLE_FIBERS=OFF` on non-x86_64 hosts) |
 | **Backend 2: Zephyr `native_sim`** | `backends/zephyr_nsi/` | Standard Zephyr module (`module.yml`, `Kconfig`, `CMakeLists.txt`) bridging `libcausim` directly into `nsi_hw_scheduler` (`NSI_HW_EVENT`) and `hw_irq_ctrl_set_irq` — **100% real upstream Zephyr, zero fake OS headers** |
 | **Backend 3: QEMU / External Co-Sim** | `backends/qemu_cosim/` | Fixed 72-byte binary lockstep RPC over `AF_UNIX` (`STEP`, `MMIO`, `SHM`, `BARRIER`, `DMA_FLUSH/INV`, synchronous `IRQ` delivery) + **zero-copy `mmap`/`SCM_RIGHTS` shared-memory arena** for QEMU (`-icount`), Renode, or custom C-models |
-| **Tools** | `tools/` | `seed_runner.py` (parallel fuzzing + `--trace-on-fail` / `--report-on-fail`), `shrink_runner.py` (process-isolated Delta-Debugging action-script shrinker), `qemu_qmp.py` (QMP snapshot/fast-reset controller), and `ras_viz.py` (interactive offline HTML/SVG SoC topology replayer) |
+| **Tools** | `tools/` | **`causim_cli.py`** (unified CLI: `init`/`build`/`run`/`sweep`/`shrink`/`replay`/`status`), `seed_runner.py` (parallel fuzzing), `shrink_runner.py` (process-isolated Delta-Debugging shrinker), `qemu_qmp.py` (QMP snapshot/fast-reset controller), and `ras_viz.py` (interactive offline HTML/SVG SoC topology replayer) |
 
 ## Quick Start (1 Minute)
+
+### 0. Unified CLI Workflow (`causim init` → `build` → `sweep` → `shrink` → `replay`)
+
+```bash
+# Optional: install `causim` console script in editable mode (or run `python3 tools/causim_cli.py ...`)
+pip install -e . --no-build-isolation
+
+# Scaffold, build, fuzz, auto-shrink, and archive a regression in 4 commands
+causim init /tmp/my_fw_dst --backend zephyr-nsi   # or --backend standalone | qemu
+cd /tmp/my_fw_dst
+causim build
+causim sweep --seeds 200 --auto-shrink --save-regression my_bug
+causim replay
+```
+
+### Build `libcausim` & Built-in Examples/Tests
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
