@@ -78,9 +78,14 @@
 - [x] **Structured JSON Run / Failure Reports (`detbus.report.v1`)**:
   - `detbus_report_export_json()` + `--detbus-report=<path>` in `backends/zephyr_nsi` + `--report-on-fail <path>` in `tools/seed_runner.py`.
 
-### v0.4b / v0.4c (Next — Automatic Shrinking & Fast QEMU Integration)
-- [ ] **Automated Fault-Sequence & Action-Script Shrinking (Delta Debugging)**:
-  - Minimize a failing `detbus_scenario` action script or `detbus_fault_gate` bitmask (`MASK64`) down to the smallest reproducing sequence automatically.
+### v0.4b (Delivered Now — Automated Delta-Debugging Shrinkers)
+- [x] **In-Library C11 Shrinkers (`include/detbus/scenario.h`, `src/scenario/scenario.c`)**:
+  - `detbus_shrink_action_script()` (Zeller `ddmin` + 1-minimal sweep) & `detbus_shrink_mask64()` (binary-split set-bit reduction over `detbus_fault_gate_t.fired_mask64`).
+  - `detbus_script_parse_csv()` + `detbus_fault_gate_t.fired_mask64` exported in `detbus.report.v1`.
+- [x] **Out-of-Process Multi-Backend CLI Shrinker (`tools/shrink_runner.py`)**:
+  - Process-isolated Delta Debugging over `detbus.report.v1` JSON reports with `--match-reason` bug pinning, `--native-sim` (`--detbus-script=<csv>` + `detbus_nsi_run_scenario()`), standalone `--script`, and `--cmd-template` for QEMU Co-Sim.
+
+### v0.4c (Next — Fast QEMU Integration & Reference Samples)
 - [ ] **Upstream QEMU Reference Device & Bridge**:
   - Provide a minimal, upstream-compatible QEMU `qtest` / virtual PCI/MMIO Co-Sim adapter targeting standard `qemu_cortex_a53` (no proprietary boards in this repo), enforcing deterministic `-icount` lockstep.
 - [ ] **Fast Post-Boot Snapshot Reset for QEMU**:

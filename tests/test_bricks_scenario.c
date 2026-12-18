@@ -50,6 +50,7 @@ static void test_fault_gates(void) {
         bool exp = (i == 1 || i == 4);
         TEST_CHECK(detbus_fault_gate_should_fire(&g_mask, sim1) == exp);
     }
+    TEST_CHECK(g_mask.fired_mask64 == ((1ULL << 1) | (1ULL << 4)));
 
     /* PROB_PPM determinism + cooldown + max_hits */
     detbus_fault_gate_t gp1, gp2;
@@ -425,7 +426,129 @@ static void test_scenario_and_json_report(void) {
     detbus_sim_destroy(sim);
 }
 
-int main(void) {
+static bool replay_demo_script_fails(const uint32_t *script, size_t len, void *ctx) {
+    (void)ctx;
+    detbus_sim_t *sim = make_external_sim(1ULL);
+    detbus_scenario_t sc;
+    demo_sc_state_t st;
+    setup_demo_scenario(sim, &sc, &st);
+    detbus_status_t rc = detbus_scenario_run_script(&sc, script, len);
+    bool failed = (rc == DETBUS_ERR_INVARIANT) &&
+                  (strstr(detbus_sim_result(sim).reason, "STARVED") != NULL);
+    detbus_sim_destroy(sim);
+    return failed;
+}
+
+static bool mask64_two_bit_bug(uint64_t mask, void *ctx) {
+    (void)ctx;
+    /* Synthetic 2-fault interaction bug: fails iff both call #7 and call #19 inject faults */
+    const uint64_t need = (1ULL << 7) | (1ULL << 19);
+    return (mask & need) == need;
+}
+
+static void test_shrinkers_and_csv_parser(void) {
+    /* 1. CSV script parser */
+    uint32_t parsed[16];
+    size_t n = 0U;
+    TEST_CHECK(detbus_script_parse_csv("0, 0, 2, 1", parsed, 16U, &n) == DETBUS_OK);
+    TEST_CHECK(n == 4U && parsed[0] == 0U && parsed[1] == 0U && parsed[2] == 2U && parsed[3] == 1U);
+    TEST_CHECK(detbus_script_parse_csv("[3,4]", parsed, 16U, &n) == DETBUS_OK);
+    TEST_CHECK(n == 2U && parsed[0] == 3U && parsed[1] == 4U);
+    TEST_CHECK(detbus_script_parse_csv("", parsed, 16U, &n) == DETBUS_OK && n == 0U);
+    TEST_CHECK(detbus_script_parse_csv("0,abc,1", parsed, 16U, &n) == DETBUS_ERR_INVALID_ARG);
+
+    /* 2. Action-script Delta Debugging shrinks 60 noisy steps -> exact 5 steps [0,0,0,0,1] */
+    uint32_t noisy[60];
+    for (size_t i = 0U; i < 40U; ++i) {
+        noisy[i] = (i % 3U == 0U) ? 2U : ((i % 3U == 1U) ? 3U : 4U);
+    }
+    noisy[40] = 0U;
+    noisy[41] = 3U;
+    noisy[42] = 0U;
+    noisy[43] = 4U;
+    noisy[44] = 0U;
+    noisy[45] = 3U;
+    noisy[46] = 0U;
+    noisy[47] = 1U; /* triggers STARVED */
+    for (size_t i = 48U; i < 60U; ++i) {
+        noisy[i] = 2U;
+    }
+
+    uint32_t shrunk[60];
+    size_t shrunk_len = 0U;
+    detbus_shrink_stats_t stats;
+    TEST_CHECK(detbus_shrink_action_script(
+                   noisy, 60U, replay_demo_script_fails, NULL, 0U,
+                   shrunk, &shrunk_len, &stats) == DETBUS_OK);
+    TEST_CHECK(shrunk_len == 5U);
+    TEST_CHECK(shrunk[0] == 0U && shrunk[1] == 0U && shrunk[2] == 0U &&
+               shrunk[3] == 0U && shrunk[4] == 1U);
+    TEST_CHECK(stats.initial_len == 60U && stats.final_len == 5U && stats.trials > 0U);
+
+    /* 3. Mask64 shrinker minimizes 24 noisy fault bits -> exact 2 bits (7 & 19) */
+    uint64_t noisy_mask = 0x00FFFFFFULL;
+    uint64_t shrunk_mask = 0ULL;
+    detbus_shrink_stats_t mstats;
+    TEST_CHECK(detbus_shrink_mask64(noisy_mask, mask64_two_bit_bug, NULL, 0U,
+                                    &shrunk_mask, &mstats) == DETBUS_OK);
+    TEST_CHECK(shrunk_mask == ((1ULL << 7) | (1ULL << 19)));
+    TEST_CHECK(mstats.initial_len == 24U && mstats.final_len == 2U);
+}
+
+static int run_cli_mode(int argc, char **argv) {
+    uint64_t seed = 777ULL;
+    const char *script_csv = NULL;
+    const char *report_path = NULL;
+    const char *trace_path = NULL;
+
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
+            seed = strtoull(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--script") == 0 && i + 1 < argc) {
+            script_csv = argv[++i];
+        } else if (strcmp(argv[i], "--report") == 0 && i + 1 < argc) {
+            report_path = argv[++i];
+        } else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) {
+            trace_path = argv[++i];
+        }
+    }
+
+    detbus_sim_t *sim = make_external_sim(seed);
+    detbus_scenario_t sc;
+    demo_sc_state_t st;
+    setup_demo_scenario(sim, &sc, &st);
+
+    if (script_csv) {
+        uint32_t ids[DETBUS_SCENARIO_MAX_HISTORY];
+        size_t count = 0U;
+        if (detbus_script_parse_csv(script_csv, ids, DETBUS_SCENARIO_MAX_HISTORY, &count) != DETBUS_OK) {
+            detbus_sim_destroy(sim);
+            return 2;
+        }
+        (void)detbus_scenario_run_script(&sc, ids, count);
+    } else {
+        (void)detbus_scenario_run(&sc, 200ULL);
+    }
+
+    if (report_path) {
+        (void)detbus_report_export_json(sim, &sc, report_path);
+    }
+    if (trace_path) {
+        (void)detbus_trace_export_perfetto(detbus_sim_trace(sim), trace_path);
+    }
+    detbus_run_result_t res = detbus_sim_result(sim);
+    detbus_sim_destroy(sim);
+    if (res.status != DETBUS_OK) {
+        fprintf(stderr, "FAIL seed=%llu reason=%s\n", (unsigned long long)seed, res.reason);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1) {
+        return run_cli_mode(argc, argv);
+    }
     test_fault_gates();
     test_pair_tracker();
     test_ring_oracle();
@@ -433,6 +556,7 @@ int main(void) {
     test_poison_and_canary();
     test_liveness_oracle();
     test_scenario_and_json_report();
+    test_shrinkers_and_csv_parser();
     printf("[test_bricks_scenario] ALL PASSED\n");
     return 0;
 }

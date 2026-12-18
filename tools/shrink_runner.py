@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Process-isolated Delta Debugging (ddmin) action-script shrinker for detbus.
+
+Takes a failing detbus.report.v1 JSON report (from --report-on-fail) and
+minimizes its scenario.action_script down to a 1-minimal reproducing sequence
+across any backend:
+  - Zephyr native_sim (--native-sim -> --detbus-seed=N --detbus-script=...)
+  - Standalone detbus binary (--seed N --script ...)
+  - QEMU Co-Sim / custom wrapper (--cmd-template "{bin} --seed {seed} --script {script}")
+"""
+
+import argparse
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def format_script_csv(script: list[int]) -> str:
+    return ",".join(str(x) for x in script)
+
+
+def build_cmd(
+    binary: str,
+    seed: int,
+    script: list[int],
+    native_sim: bool,
+    cmd_template: str | None,
+    mode: str | None,
+    report_path: str | None = None,
+    trace_path: str | None = None,
+) -> list[str]:
+    script_csv = format_script_csv(script)
+    if cmd_template:
+        rendered = cmd_template.format(
+            bin=binary,
+            mode=mode or "",
+            seed=seed,
+            script=script_csv,
+            report=report_path or "",
+            trace=trace_path or "",
+        )
+        return shlex.split(rendered)
+
+    if native_sim:
+        cmd = [binary, f"--detbus-seed={seed}", f"--detbus-script={script_csv}"]
+        if report_path:
+            cmd.append(f"--detbus-report={report_path}")
+        if trace_path:
+            cmd.append(f"--detbus-trace={trace_path}")
+        return cmd
+
+    cmd = [binary]
+    if mode:
+        cmd.extend(["--mode", mode])
+    cmd.extend(["--seed", str(seed), "--script", script_csv])
+    if report_path:
+        cmd.extend(["--report", report_path])
+    if trace_path:
+        cmd.extend(["--trace", trace_path])
+    return cmd
+
+
+def trial_fails(
+    binary: str,
+    seed: int,
+    script: list[int],
+    native_sim: bool,
+    cmd_template: str | None,
+    mode: str | None,
+    match_reason: str | None,
+) -> tuple[bool, str]:
+    report_tmp = None
+    try:
+        if match_reason:
+            fd, report_tmp = tempfile.mkstemp(prefix="detbus_shrink_", suffix=".json")
+            os.close(fd)
+        cmd = build_cmd(
+            binary,
+            seed,
+            script,
+            native_sim,
+            cmd_template,
+            mode,
+            report_path=report_tmp,
+        )
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode == 0:
+            return False, ""
+
+        reason = ""
+        if report_tmp and os.path.exists(report_tmp) and os.path.getsize(report_tmp) > 0:
+            try:
+                with open(report_tmp, "r", encoding="utf-8") as fp:
+                    reason = str(json.load(fp).get("reason", ""))
+            except (OSError, json.JSONDecodeError):
+                reason = ""
+
+        combined = f"{reason}\n{proc.stdout}\n{proc.stderr}"
+        if match_reason and match_reason not in combined:
+            return False, reason
+        return True, reason or (proc.stderr.strip() or proc.stdout.strip())
+    finally:
+        if report_tmp and os.path.exists(report_tmp):
+            os.unlink(report_tmp)
+
+
+def ddmin_shrink(
+    initial: list[int],
+    predicate,
+    max_trials: int = 0,
+) -> tuple[list[int], int, str]:
+    trials = 0
+
+    def check(cand: list[int]) -> tuple[bool, str]:
+        nonlocal trials
+        trials += 1
+        return predicate(cand)
+
+    def under_budget() -> bool:
+        return max_trials <= 0 or trials < max_trials
+
+    cur = list(initial)
+    ok, last_reason = check(cur)
+    if not ok:
+        raise RuntimeError("Initial script did not reproduce the target failure.")
+
+    if len(cur) > 0 and under_budget():
+        ok_empty, r_empty = check([])
+        if ok_empty:
+            return [], trials, r_empty
+
+    n = 2
+    while len(cur) >= 2 and under_budget():
+        n = min(n, len(cur))
+        reduced = False
+
+        # Phase 1: try subsets (keep only chunk i)
+        for i in range(n):
+            if not under_budget():
+                break
+            start = (i * len(cur)) // n
+            end = ((i + 1) * len(cur)) // n
+            cand = cur[start:end]
+            if not cand or len(cand) >= len(cur):
+                continue
+            ok, reason = check(cand)
+            if ok:
+                cur = cand
+                last_reason = reason
+                n = 2
+                reduced = True
+                break
+        if reduced:
+            continue
+
+        # Phase 2: try complements (delete chunk i)
+        for i in range(n):
+            if not under_budget():
+                break
+            start = (i * len(cur)) // n
+            end = ((i + 1) * len(cur)) // n
+            cand = cur[:start] + cur[end:]
+            if not cand or len(cand) >= len(cur):
+                continue
+            ok, reason = check(cand)
+            if ok:
+                cur = cand
+                last_reason = reason
+                n = max(n - 1, 2)
+                reduced = True
+                break
+        if reduced:
+            continue
+
+        if n >= len(cur):
+            break
+        n = min(n * 2, len(cur))
+
+    return cur, trials, last_reason
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Delta-Debugging (ddmin) action-script shrinker for detbus"
+    )
+    parser.add_argument("--bin", required=True, help="Target binary path")
+    parser.add_argument("--report", required=True, help="Failing detbus.report.v1 JSON path")
+    parser.add_argument("--mode", default="", help="Optional --mode argument")
+    parser.add_argument(
+        "--native-sim",
+        action="store_true",
+        help="Target is a Zephyr native_sim binary (--detbus-seed / --detbus-script)",
+    )
+    parser.add_argument(
+        "--cmd-template",
+        default="",
+        help="Custom template using {bin}, {seed}, {script}, {mode}, {report}, {trace}",
+    )
+    parser.add_argument(
+        "--match-reason",
+        default="",
+        help="Substring required in failure reason/output so shrinking stays on the same bug",
+    )
+    parser.add_argument(
+        "--max-trials",
+        type=int,
+        default=0,
+        help="Optional cap on ddmin replay trials (0 = unlimited)",
+    )
+    parser.add_argument("--out-report", default="", help="Write shrunk JSON report here")
+    parser.add_argument("--out-trace", default="", help="Write shrunk Perfetto trace here")
+    args = parser.parse_args()
+
+    with open(args.report, "r", encoding="utf-8") as fp:
+        rep = json.load(fp)
+
+    seed = int(rep.get("seed", 1))
+    sc = rep.get("scenario")
+    if not sc or "action_script" not in sc:
+        print(
+            "[detbus shrink_runner] Error: report does not contain scenario.action_script",
+            file=sys.stderr,
+        )
+        return 2
+
+    initial_script = [int(x) for x in sc["action_script"]]
+    action_names = {int(a["id"]): str(a["name"]) for a in sc.get("actions", [])}
+    match_reason = args.match_reason or None
+    mode = args.mode or None
+    cmd_template = args.cmd_template or None
+
+    t0 = time.monotonic()
+    try:
+        shrunk, trials, final_reason = ddmin_shrink(
+            initial_script,
+            lambda cand: trial_fails(
+                args.bin, seed, cand, args.native_sim, cmd_template, mode, match_reason
+            ),
+            max_trials=args.max_trials,
+        )
+    except RuntimeError as exc:
+        print(f"[detbus shrink_runner] {exc}", file=sys.stderr)
+        return 1
+
+    elapsed = time.monotonic() - t0
+    named = [f"{aid}:{action_names.get(aid, '?')}" for aid in shrunk]
+    reduction = (
+        100.0 * (1.0 - (len(shrunk) / len(initial_script)))
+        if initial_script
+        else 0.0
+    )
+
+    print(
+        f"[detbus shrink_runner] seed={seed} shrunk {len(initial_script)} -> {len(shrunk)} steps "
+        f"({reduction:.1f}% reduction) in {trials} trials ({elapsed:.3f}s)"
+    )
+    print(f"  script_csv : {format_script_csv(shrunk)}")
+    print(f"  actions    : [{', '.join(named)}]")
+    if final_reason:
+        print(f"  reason     : {final_reason.splitlines()[0]}")
+
+    if args.out_report or args.out_trace:
+        cmd = build_cmd(
+            args.bin,
+            seed,
+            shrunk,
+            args.native_sim,
+            cmd_template,
+            mode,
+            report_path=args.out_report or None,
+            trace_path=args.out_trace or None,
+        )
+        subprocess.run(cmd, capture_output=True, text=True)
+        if args.out_report:
+            print(f"  out_report : {args.out_report}")
+        if args.out_trace:
+            print(f"  out_trace  : {args.out_trace}")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

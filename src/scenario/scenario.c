@@ -2,7 +2,9 @@
 #include "detbus/checker.h"
 #include "detbus/trace.h"
 
+#include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ============================================================================
@@ -71,6 +73,7 @@ void detbus_fault_gate_reset(detbus_fault_gate_t *g) {
     g->calls = 0ULL;
     g->hits = 0ULL;
     g->last_hit_call = 0ULL;
+    g->fired_mask64 = 0ULL;
     g->has_hit = false;
 }
 
@@ -118,6 +121,9 @@ bool detbus_fault_gate_should_fire(detbus_fault_gate_t *g, detbus_sim_t *sim) {
     if (fire) {
         g->hits++;
         g->last_hit_call = call_idx;
+        if (call_idx < 64ULL) {
+            g->fired_mask64 |= (1ULL << call_idx);
+        }
         g->has_hit = true;
         if (sim) {
             detbus_agent_id_t ag = detbus_sim_current_agent(sim);
@@ -323,6 +329,306 @@ detbus_status_t detbus_scenario_run_script(detbus_scenario_t *sc,
     return detbus_sim_is_failed(sc->sim) ? detbus_sim_result(sc->sim).status : DETBUS_OK;
 }
 
+detbus_status_t detbus_script_parse_csv(const char *csv,
+                                        uint32_t *out_ids, size_t max_ids,
+                                        size_t *out_count) {
+    if (!csv || !out_ids || !out_count) {
+        return DETBUS_ERR_INVALID_ARG;
+    }
+    size_t n = 0U;
+    const char *p = csv;
+    while (*p != '\0') {
+        while (*p == ' ' || *p == '\t' || *p == ',' || *p == '[' || *p == ']') {
+            ++p;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        if (!isdigit((unsigned char)*p)) {
+            return DETBUS_ERR_INVALID_ARG;
+        }
+        unsigned long val = 0UL;
+        while (isdigit((unsigned char)*p)) {
+            unsigned long d = (unsigned long)(*p - '0');
+            if (val > (0xFFFFFFFFUL - d) / 10UL) {
+                return DETBUS_ERR_INVALID_ARG;
+            }
+            val = val * 10UL + d;
+            ++p;
+        }
+        if (*p != '\0' && *p != ',' && *p != ' ' && *p != '\t' && *p != ']') {
+            return DETBUS_ERR_INVALID_ARG;
+        }
+        if (n >= max_ids) {
+            return DETBUS_ERR_LIMIT;
+        }
+        out_ids[n++] = (uint32_t)val;
+    }
+    *out_count = n;
+    return DETBUS_OK;
+}
+
+/* ============================================================================
+ * Automated Delta-Debugging Shrinkers (Zeller ddmin + 1-minimal sweep)
+ * ============================================================================ */
+
+static bool shrink_budget_allows(size_t trials, size_t max_trials) {
+    return (max_trials == 0U) || (trials < max_trials);
+}
+
+detbus_status_t detbus_shrink_action_script(const uint32_t *initial_script,
+                                            size_t initial_len,
+                                            detbus_script_fails_fn fails_fn,
+                                            void *ctx,
+                                            size_t max_trials,
+                                            uint32_t *out_script,
+                                            size_t *out_len,
+                                            detbus_shrink_stats_t *out_stats) {
+    if (!initial_script || initial_len == 0U || !fails_fn || !out_script || !out_len) {
+        return DETBUS_ERR_INVALID_ARG;
+    }
+
+    uint32_t *cur = (uint32_t *)malloc(initial_len * sizeof(uint32_t));
+    uint32_t *cand = (uint32_t *)malloc(initial_len * sizeof(uint32_t));
+    if (!cur || !cand) {
+        free(cur);
+        free(cand);
+        return DETBUS_ERR_NO_MEM;
+    }
+
+    memcpy(cur, initial_script, initial_len * sizeof(uint32_t));
+    size_t cur_len = initial_len;
+    size_t trials = 0U;
+
+    /* Verify baseline fails */
+    trials++;
+    if (!fails_fn(cur, cur_len, ctx)) {
+        free(cur);
+        free(cand);
+        return DETBUS_ERR_INVALID_ARG;
+    }
+
+    /* Try empty script first (edge case: failure does not require any action) */
+    if (shrink_budget_allows(trials, max_trials)) {
+        trials++;
+        if (fails_fn(cand, 0U, ctx)) {
+            cur_len = 0U;
+        }
+    }
+
+    /* Zeller ddmin loop */
+    size_t n = 2U;
+    while (cur_len >= 2U && shrink_budget_allows(trials, max_trials)) {
+        if (n > cur_len) {
+            n = cur_len;
+        }
+        bool reduced = false;
+
+        /* Phase 1: try subsets (keep only chunk i) — fastest drop when bug is localized */
+        for (size_t i = 0U; i < n && shrink_budget_allows(trials, max_trials); ++i) {
+            size_t start = (i * cur_len) / n;
+            size_t end = ((i + 1U) * cur_len) / n;
+            size_t clen = end - start;
+            if (clen == 0U || clen >= cur_len) {
+                continue;
+            }
+            memcpy(cand, cur + start, clen * sizeof(uint32_t));
+            trials++;
+            if (fails_fn(cand, clen, ctx)) {
+                memcpy(cur, cand, clen * sizeof(uint32_t));
+                cur_len = clen;
+                n = 2U;
+                reduced = true;
+                break;
+            }
+        }
+        if (reduced) {
+            continue;
+        }
+
+        /* Phase 2: try complements (delete chunk i) */
+        for (size_t i = 0U; i < n && shrink_budget_allows(trials, max_trials); ++i) {
+            size_t start = (i * cur_len) / n;
+            size_t end = ((i + 1U) * cur_len) / n;
+            if (end <= start) {
+                continue;
+            }
+            size_t prefix = start;
+            size_t suffix = cur_len - end;
+            size_t clen = prefix + suffix;
+            if (clen == 0U || clen >= cur_len) {
+                continue;
+            }
+            if (prefix > 0U) {
+                memcpy(cand, cur, prefix * sizeof(uint32_t));
+            }
+            if (suffix > 0U) {
+                memcpy(cand + prefix, cur + end, suffix * sizeof(uint32_t));
+            }
+            trials++;
+            if (fails_fn(cand, clen, ctx)) {
+                memcpy(cur, cand, clen * sizeof(uint32_t));
+                cur_len = clen;
+                n = (n > 2U) ? (n - 1U) : 2U;
+                reduced = true;
+                break;
+            }
+        }
+        if (reduced) {
+            continue;
+        }
+
+        if (n >= cur_len) {
+            break;
+        }
+        n = (n * 2U < cur_len) ? (n * 2U) : cur_len;
+    }
+
+    if (cur_len > 0U) {
+        memcpy(out_script, cur, cur_len * sizeof(uint32_t));
+    }
+    *out_len = cur_len;
+    if (out_stats) {
+        out_stats->initial_len = initial_len;
+        out_stats->final_len = cur_len;
+        out_stats->trials = trials;
+    }
+
+    free(cur);
+    free(cand);
+    return DETBUS_OK;
+}
+
+static size_t popcount_u64(uint64_t x) {
+    size_t c = 0U;
+    while (x != 0ULL) {
+        x &= (x - 1ULL);
+        c++;
+    }
+    return c;
+}
+
+detbus_status_t detbus_shrink_mask64(uint64_t initial_mask,
+                                     detbus_mask64_fails_fn fails_fn,
+                                     void *ctx,
+                                     size_t max_trials,
+                                     uint64_t *out_mask,
+                                     detbus_shrink_stats_t *out_stats) {
+    if (!fails_fn || !out_mask) {
+        return DETBUS_ERR_INVALID_ARG;
+    }
+
+    size_t initial_bits = popcount_u64(initial_mask);
+    size_t trials = 0U;
+
+    trials++;
+    if (!fails_fn(initial_mask, ctx)) {
+        return DETBUS_ERR_INVALID_ARG;
+    }
+
+    uint64_t cur = initial_mask;
+
+    /* Try zero faults first */
+    if (cur != 0ULL && shrink_budget_allows(trials, max_trials)) {
+        trials++;
+        if (fails_fn(0ULL, ctx)) {
+            cur = 0ULL;
+        }
+    }
+
+    /* Extract active bit positions and apply ddmin over the set-bit array */
+    uint32_t bits[64];
+    size_t nbits = 0U;
+    for (uint32_t b = 0U; b < 64U; ++b) {
+        if (((cur >> b) & 1ULL) != 0ULL) {
+            bits[nbits++] = b;
+        }
+    }
+
+    size_t n = 2U;
+    while (nbits >= 2U && shrink_budget_allows(trials, max_trials)) {
+        if (n > nbits) {
+            n = nbits;
+        }
+        bool reduced = false;
+
+        /* Subset trials */
+        for (size_t i = 0U; i < n && shrink_budget_allows(trials, max_trials); ++i) {
+            size_t start = (i * nbits) / n;
+            size_t end = ((i + 1U) * nbits) / n;
+            if (end <= start || (end - start) >= nbits) {
+                continue;
+            }
+            uint64_t cand = 0ULL;
+            for (size_t k = start; k < end; ++k) {
+                cand |= (1ULL << bits[k]);
+            }
+            trials++;
+            if (fails_fn(cand, ctx)) {
+                cur = cand;
+                nbits = 0U;
+                for (uint32_t b = 0U; b < 64U; ++b) {
+                    if (((cur >> b) & 1ULL) != 0ULL) {
+                        bits[nbits++] = b;
+                    }
+                }
+                n = 2U;
+                reduced = true;
+                break;
+            }
+        }
+        if (reduced) {
+            continue;
+        }
+
+        /* Complement trials */
+        for (size_t i = 0U; i < n && shrink_budget_allows(trials, max_trials); ++i) {
+            size_t start = (i * nbits) / n;
+            size_t end = ((i + 1U) * nbits) / n;
+            if (end <= start) {
+                continue;
+            }
+            uint64_t drop = 0ULL;
+            for (size_t k = start; k < end; ++k) {
+                drop |= (1ULL << bits[k]);
+            }
+            uint64_t cand = cur & ~drop;
+            if (cand == cur) {
+                continue;
+            }
+            trials++;
+            if (fails_fn(cand, ctx)) {
+                cur = cand;
+                nbits = 0U;
+                for (uint32_t b = 0U; b < 64U; ++b) {
+                    if (((cur >> b) & 1ULL) != 0ULL) {
+                        bits[nbits++] = b;
+                    }
+                }
+                n = (n > 2U) ? (n - 1U) : 2U;
+                reduced = true;
+                break;
+            }
+        }
+        if (reduced) {
+            continue;
+        }
+
+        if (n >= nbits) {
+            break;
+        }
+        n = (n * 2U < nbits) ? (n * 2U) : nbits;
+    }
+
+    *out_mask = cur;
+    if (out_stats) {
+        out_stats->initial_len = initial_bits;
+        out_stats->final_len = popcount_u64(cur);
+        out_stats->trials = trials;
+    }
+    return DETBUS_OK;
+}
+
 /* ============================================================================
  * Structured JSON Run / Failure Report
  * ============================================================================ */
@@ -412,9 +718,10 @@ int detbus_report_export_json(const detbus_sim_t *sim,
             const detbus_fault_gate_t *g = sc->gates[i];
             fputs("      {\"name\": ", fp);
             write_json_str(fp, g->name);
-            fprintf(fp, ", \"calls\": %llu, \"hits\": %llu}%s\n",
+            fprintf(fp, ", \"calls\": %llu, \"hits\": %llu, \"fired_mask64\": \"0x%llx\"}%s\n",
                     (unsigned long long)g->calls,
                     (unsigned long long)g->hits,
+                    (unsigned long long)g->fired_mask64,
                     (i + 1U < sc->gate_count) ? "," : "");
         }
         fputs("    ],\n", fp);

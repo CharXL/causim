@@ -41,6 +41,7 @@ typedef struct detbus_fault_gate {
     uint64_t            calls;
     uint64_t            hits;
     uint64_t            last_hit_call;
+    uint64_t            fired_mask64;   /* Bitmask of call indices [0..63] that fired */
     bool                has_hit;
 } detbus_fault_gate_t;
 
@@ -141,6 +142,50 @@ detbus_status_t detbus_scenario_run(detbus_scenario_t *sc, uint64_t num_steps);
 detbus_status_t detbus_scenario_run_script(detbus_scenario_t *sc,
                                            const uint32_t *action_ids,
                                            size_t count);
+
+/* Parse a comma-separated action-ID script (e.g. "0,0,2,1") into out_ids[0..max_ids).
+ * Returns DETBUS_OK on success and writes parsed count to *out_count. */
+detbus_status_t detbus_script_parse_csv(const char *csv,
+                                        uint32_t *out_ids, size_t max_ids,
+                                        size_t *out_count);
+
+/* ============================================================================
+ * Automated Delta-Debugging Shrinkers (v0.4b)
+ *
+ * Minimizes a failing action script or 64-bit fault bitmask to a 1-minimal
+ * reproducing sequence.
+ * ============================================================================ */
+
+typedef bool (*detbus_script_fails_fn)(const uint32_t *script, size_t len, void *ctx);
+typedef bool (*detbus_mask64_fails_fn)(uint64_t mask, void *ctx);
+
+typedef struct detbus_shrink_stats {
+    size_t initial_len;   /* Initial script length or popcount */
+    size_t final_len;     /* Minimized script length or popcount */
+    size_t trials;        /* Total predicate evaluations executed */
+} detbus_shrink_stats_t;
+
+/* Shrink an action script using Zeller's ddmin algorithm + 1-minimal sweep.
+ * Copies minimized script into out_script (capacity >= initial_len) and sets *out_len.
+ * max_trials == 0 means unlimited. Returns DETBUS_OK if initial script reproduces,
+ * DETBUS_ERR_INVALID_ARG if initial script does not fail or args are invalid. */
+detbus_status_t detbus_shrink_action_script(const uint32_t *initial_script,
+                                            size_t initial_len,
+                                            detbus_script_fails_fn fails_fn,
+                                            void *ctx,
+                                            size_t max_trials,
+                                            uint32_t *out_script,
+                                            size_t *out_len,
+                                            detbus_shrink_stats_t *out_stats);
+
+/* Shrink a 64-bit fault bitmask (e.g. detbus_fault_gate_t.fired_mask64) to a
+ * 1-minimal subset of set bits that still triggers fails_fn(mask, ctx). */
+detbus_status_t detbus_shrink_mask64(uint64_t initial_mask,
+                                     detbus_mask64_fails_fn fails_fn,
+                                     void *ctx,
+                                     size_t max_trials,
+                                     uint64_t *out_mask,
+                                     detbus_shrink_stats_t *out_stats);
 
 /* ============================================================================
  * Structured JSON Run / Failure Report

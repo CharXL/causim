@@ -28,11 +28,22 @@ const char *detbus_nsi_cli_trace_path(void);
 /** Return the optional JSON report output path passed via CLI (--detbus-report). */
 const char *detbus_nsi_cli_report_path(void);
 
+/** Return the optional comma-separated action script passed via CLI (--detbus-script). */
+const char *detbus_nsi_cli_script(void);
+
 /**
  * Optionally attach a detbus_scenario_t so detbus_nsi_finish() includes its
  * action history and fault-gate statistics in --detbus-report JSON output.
  */
 void detbus_nsi_set_scenario(const detbus_scenario_t *sc);
+
+/**
+ * Run a detbus_scenario_t in native_sim: automatically attaches the scenario
+ * for JSON reporting, replays --detbus-script=<csv> if passed on CLI (for
+ * deterministic repro / Delta Debugging shrinking), or otherwise executes
+ * num_steps weighted random actions via detbus_scenario_run().
+ */
+detbus_status_t detbus_nsi_run_scenario(detbus_scenario_t *sc, uint64_t num_steps);
 
 /**
  * Map a detbus_virq vector [0..DETBUS_MAX_IRQ_VECTORS-1] onto a real

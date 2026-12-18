@@ -38,10 +38,11 @@ west build -b native_sim/native/64 path/to/your_test_app -- \
   -DZEPHYR_EXTRA_MODULES=/abs/path/to/deterministic-bus/backends/zephyr_nsi \
   -DCONFIG_DETBUS_NSI=y
 ```
-The compiled `zephyr.exe` automatically gains 3 CLI flags:
+The compiled `zephyr.exe` automatically gains 4 CLI flags:
 - `--detbus-seed=<uint64>`
 - `--detbus-trace=<path.json>` (Perfetto JSON timeline)
 - `--detbus-report=<path.json>` (`detbus.report.v1` structured JSON report)
+- `--detbus-script=<csv>` (replay explicit action IDs, e.g. `0,0,0,0,1`, used by `shrink_runner.py`)
 
 ### C. Link into a QEMU / External Co-Sim Host Harness
 Link against `libdetbus_cosim.a` and `libdetbus.a` (built by the root `CMakeLists.txt`), and include `backends/qemu_cosim/include/detbus_cosim.h`.
@@ -120,10 +121,8 @@ int main(void) {
     detbus_scenario_add_action(&sc, &a_low);
     detbus_scenario_add_action(&sc, &a_crit);
 
-    /* Attach scenario so --detbus-report includes action_script & fault_gates */
-    detbus_nsi_set_scenario(&sc);
-
-    (void)detbus_scenario_run(&sc, 200ULL);
+    /* Automatically attaches scenario for --detbus-report and replays --detbus-script if given */
+    (void)detbus_nsi_run_scenario(&sc, 200ULL);
 
     /* Finalize: exports --detbus-trace and --detbus-report if passed on CLI */
     detbus_run_result_t res = detbus_nsi_finish(NULL);
@@ -366,12 +365,23 @@ python3 tools/seed_runner.py \
    - `reason`: brick/invariant error message (e.g. `pool[shared_pool]: CRITICAL item_id=9 STARVED ...`).
    - `scenario.fault_gates`: which fault gates fired and how many times.
    - `scenario.action_script`: exact integer sequence of action IDs (e.g. `[0, 0, 2, 0, 0, 1]`).
-2. **Replay a minimal script deterministically** (even with a different seed):
+2. **Automatically shrink a long failing run to a minimal repro (`tools/shrink_runner.py`)**:
+   ```bash
+   # Works on Zephyr native_sim (--native-sim), standalone binaries, or QEMU (--cmd-template)
+   python3 tools/shrink_runner.py \
+     --bin ./build/zephyr/zephyr.exe --native-sim \
+     --report /tmp/fail_report.json \
+     --match-reason "STARVED" \
+     --out-report /tmp/shrunk_report.json \
+     --out-trace /tmp/shrunk_trace.json
+   ```
+   Or shrink in-process in C11 using `detbus_shrink_action_script()` / `detbus_shrink_mask64()` (using `fault_gate.fired_mask64`).
+3. **Replay a minimal script deterministically** (even with a different seed):
    ```c
    const uint32_t repro[] = {0U, 0U, 0U, 0U, 1U};
    detbus_scenario_run_script(&sc, repro, 5U);
    ```
-3. **Inspect the causal timeline**:
+4. **Inspect the causal timeline**:
    - Drag `/tmp/fail_trace.json` into [https://ui.perfetto.dev](https://ui.perfetto.dev) to view thread scheduling, MMIO/SHM ops, IRQ drops/storms, fault-gate hits, pool watermark counters, and causal flow arrows.
    - For multi-IP SoC RAS topologies, generate an offline interactive SVG replayer:
      ```bash

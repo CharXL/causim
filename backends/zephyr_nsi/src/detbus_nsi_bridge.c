@@ -35,6 +35,7 @@ static const detbus_scenario_t *g_scenario = NULL;
 static uint64_t                 g_cli_seed = (uint64_t)CONFIG_DETBUS_NSI_DEFAULT_SEED;
 static const char              *g_cli_trace_path = NULL;
 static const char              *g_cli_report_path = NULL;
+static const char              *g_cli_script = NULL;
 static bool                     g_irq_bound[DETBUS_MAX_IRQ_VECTORS];
 static unsigned int             g_irq_map[DETBUS_MAX_IRQ_VECTORS];
 
@@ -104,6 +105,15 @@ static void detbus_nsi_register_cmdline(void) {
             .dest = (void *)&g_cli_report_path,
             .descript = "Output path for structured JSON run/failure report",
         },
+        {
+            .is_mandatory = false,
+            .is_switch = false,
+            .option = "detbus-script",
+            .name = "csv",
+            .type = 's',
+            .dest = (void *)&g_cli_script,
+            .descript = "Comma-separated action IDs to replay deterministically (e.g. 0,0,2,1)",
+        },
         ARG_TABLE_ENDMARKER,
     };
     nsi_add_command_line_opts(detbus_args);
@@ -135,8 +145,33 @@ const char *detbus_nsi_cli_report_path(void) {
     return g_cli_report_path;
 }
 
+const char *detbus_nsi_cli_script(void) {
+    return g_cli_script;
+}
+
 void detbus_nsi_set_scenario(const detbus_scenario_t *sc) {
     g_scenario = sc;
+}
+
+detbus_status_t detbus_nsi_run_scenario(detbus_scenario_t *sc, uint64_t num_steps) {
+    if (!sc) {
+        return DETBUS_ERR_INVALID_ARG;
+    }
+    detbus_nsi_set_scenario(sc);
+    if (g_cli_script && g_cli_script[0]) {
+        static uint32_t script_buf[DETBUS_SCENARIO_MAX_HISTORY];
+        size_t count = 0U;
+        detbus_status_t st = detbus_script_parse_csv(
+            g_cli_script, script_buf, DETBUS_SCENARIO_MAX_HISTORY, &count);
+        if (st != DETBUS_OK) {
+            if (sc->sim) {
+                detbus_sim_fail(sc->sim, st, "invalid --detbus-script='%s'", g_cli_script);
+            }
+            return st;
+        }
+        return detbus_scenario_run_script(sc, script_buf, count);
+    }
+    return detbus_scenario_run(sc, num_steps);
 }
 
 detbus_sim_t *detbus_nsi_init(uint64_t seed, const detbus_config_t *cfg) {
