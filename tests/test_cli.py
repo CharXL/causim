@@ -12,6 +12,9 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+from tools.sanitizer_parse import detect_crash, sanitizer_env
+
 CLI = [sys.executable, str(REPO_ROOT / "tools" / "causim_cli.py")]
 
 
@@ -162,6 +165,369 @@ class TestCausimCli(unittest.TestCase):
             )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertTrue((tdir / ".causim" / "last_min.script").is_file())
+
+    def test_sanitizer_parser_signatures(self) -> None:
+        c = detect_crash(
+            1,
+            "==123==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x6020\n"
+            "    #0 0x401234 in act_trigger src/main.c:42\n",
+        )
+        self.assertIsNotNone(c)
+        assert c is not None
+        self.assertEqual(c.tool, "ASan")
+        self.assertEqual(c.kind, "heap-buffer-overflow")
+        self.assertEqual(c.match_token, "ASan: heap-buffer-overflow")
+        self.assertIn("act_trigger", c.location)
+
+        c2 = detect_crash(
+            1,
+            "src/main.c:55:19: runtime error: signed integer overflow: 2147483647 + 2 cannot be represented in type 'int'\n",
+        )
+        self.assertIsNotNone(c2)
+        assert c2 is not None
+        self.assertEqual(c2.tool, "UBSan")
+        self.assertEqual(c2.kind, "signed-integer-overflow")
+        self.assertEqual(c2.match_token, "UBSan: signed-integer-overflow")
+
+        c3 = detect_crash(
+            1,
+            "ASSERTION FAIL [len <= cap] @ WEST_TOPDIR/app/src/main.c:88\n",
+        )
+        self.assertIsNotNone(c3)
+        assert c3 is not None
+        self.assertEqual(c3.tool, "ASSERT")
+        self.assertEqual(c3.match_token, "ASSERT: len <= cap")
+
+        c4 = detect_crash(-11, "")
+        self.assertIsNotNone(c4)
+        assert c4 is not None
+        self.assertEqual(c4.tool, "SIGNAL")
+        self.assertEqual(c4.kind, "SIGSEGV")
+
+        env = sanitizer_env({"UBSAN_OPTIONS": "silence_unsigned_overflow=1"})
+        self.assertIn("silence_unsigned_overflow=1", env["UBSAN_OPTIONS"])
+        self.assertIn("halt_on_error=1", env["UBSAN_OPTIONS"])
+        self.assertIn("detect_leaks=0", env["ASAN_OPTIONS"])
+
+    def test_crash_checkpoint_and_sanitizer_shrink_e2e(self) -> None:
+        """Verify crash-safe checkpoint reporting + auto-shrinking on abrupt mid-action aborts/signals."""
+        crash_main_c = """\
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "causim/causim.h"
+
+typedef struct {
+    int armed;
+    int bug_kind; /* 0=clean, 1=asan-style abort, 2=ubsan-style abort, 3=SIGSEGV */
+} crash_ctx_t;
+
+static void act_noise(causim_sim_t *sim, uint64_t step, void *arg) {
+    (void)sim; (void)step; (void)arg;
+}
+
+static void act_arm(causim_sim_t *sim, uint64_t step, void *arg) {
+    (void)sim; (void)step;
+    ((crash_ctx_t *)arg)->armed++;
+}
+
+static void act_trigger(causim_sim_t *sim, uint64_t step, void *arg) {
+    (void)sim; (void)step;
+    crash_ctx_t *c = (crash_ctx_t *)arg;
+    if (c->armed < 2) {
+        return;
+    }
+    if (c->bug_kind == 1) {
+        fprintf(stderr,
+                "==999==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x6020\\n"
+                "    #0 0x401111 in act_trigger src/main.c:30\\n");
+        fflush(stderr);
+        _Exit(77); /* Aborts immediately BEFORE main() can call causim_report_export_json! */
+    } else if (c->bug_kind == 2) {
+        fprintf(stderr,
+                "src/main.c:36:15: runtime error: index 12 out of bounds for type 'uint8_t [8]'\\n");
+        fflush(stderr);
+        _Exit(1);
+    } else if (c->bug_kind == 3) {
+        raise(SIGSEGV);
+    }
+}
+
+int main(int argc, char **argv) {
+    uint64_t seed = 1ULL, fuzz = 1ULL;
+    int bug_kind = 0;
+    const char *script_csv = NULL, *report_path = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) seed = strtoull(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--fuzz") == 0 && i + 1 < argc) fuzz = strtoull(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (strcmp(m, "asan_abort") == 0) bug_kind = 1;
+            else if (strcmp(m, "ubsan_abort") == 0) bug_kind = 2;
+            else if (strcmp(m, "sigsegv") == 0) bug_kind = 3;
+        }
+        else if (strcmp(argv[i], "--script") == 0 && i + 1 < argc) script_csv = argv[++i];
+        else if (strcmp(argv[i], "--report") == 0 && i + 1 < argc) report_path = argv[++i];
+    }
+    for (uint64_t k = 0; k < fuzz; k++) {
+        causim_config_t cfg = causim_config_default();
+        cfg.enable_trace = false;
+        causim_sim_t *sim = causim_sim_create(seed + k, &cfg);
+        crash_ctx_t ctx = { .armed = 0, .bug_kind = bug_kind };
+        causim_scenario_t sc;
+        causim_scenario_init(&sc, sim, "crash_demo");
+        if (report_path && report_path[0]) {
+            causim_scenario_set_checkpoint_report(&sc, report_path);
+        }
+        const causim_scenario_action_cfg_t acts[] = {
+            { .name = "noise",   .weight = 60U, .run = act_noise,   .ctx = &ctx },
+            { .name = "arm",     .weight = 25U, .run = act_arm,     .ctx = &ctx },
+            { .name = "trigger", .weight = 15U, .run = act_trigger, .ctx = &ctx },
+        };
+        for (size_t j = 0; j < 3U; j++) causim_scenario_add_action(&sc, &acts[j]);
+        if (script_csv && script_csv[0]) {
+            uint32_t ids[256]; size_t n = 0;
+            if (causim_script_parse_csv(script_csv, ids, 256U, &n) == CAUSIM_OK) {
+                (void)causim_scenario_run_script(&sc, ids, n);
+            }
+        } else {
+            (void)causim_scenario_run(&sc, 35ULL);
+        }
+        if (report_path && report_path[0]) {
+            (void)causim_report_export_json(sim, &sc, report_path);
+        }
+        causim_sim_destroy(sim);
+    }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="causim_cli_crash_") as tmp:
+            proj = Path(tmp) / "crash_fw"
+            r = run_cli(["init", str(proj), "--backend", "standalone"])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            (proj / "src" / "main.c").write_text(crash_main_c, encoding="utf-8")
+
+            r = run_cli(["build"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            for mode, reg_name, expected_token in (
+                ("asan_abort", "asan_oob", "ASan: heap-buffer-overflow"),
+                ("ubsan_abort", "ubsan_oob", "UBSan: index-out-of-bounds"),
+                ("sigsegv", "raw_segv", "SIGNAL: SIGSEGV"),
+            ):
+                r = run_cli(
+                    [
+                        "sweep",
+                        "--mode", mode,
+                        "--seeds", "30",
+                        "--jobs", "4",
+                        "--auto-shrink",
+                        "--save-regression", reg_name,
+                    ],
+                    cwd=proj,
+                )
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(expected_token, r.stdout)
+
+                rep = json.loads((proj / ".causim" / "last_failure.json").read_text(encoding="utf-8"))
+                self.assertEqual(rep["status"], "CRASH")
+                self.assertEqual(rep["crash"]["match_token"], expected_token)
+
+                reg = json.loads((proj / "regressions" / f"{reg_name}.script").read_text(encoding="utf-8"))
+                self.assertEqual(reg["script"], [1, 1, 2])
+                self.assertEqual(reg["crash_kind"], expected_token)
+
+            r = run_cli(["replay", "--expect-fail"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("passed=3 failed=0", r.stdout)
+            self.assertIn("[ASan: heap-buffer-overflow]", r.stdout)
+            self.assertIn("[UBSan: index-out-of-bounds]", r.stdout)
+            self.assertIn("[SIGNAL: SIGSEGV]", r.stdout)
+
+            r = run_cli(["status"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("last_crash", r.stdout)
+
+    def test_asan_and_ubsan_crash_detect_and_shrink(self) -> None:
+        """Build with real --sanitizers, catch real ASan heap-OOB & UBSan overflow, and auto-shrink both to 3 steps."""
+        # Probe whether host C compiler has libasan + libubsan installed
+        with tempfile.TemporaryDirectory(prefix="causim_san_probe_") as ptmp:
+            probe_c = Path(ptmp) / "probe.c"
+            probe_bin = Path(ptmp) / "probe"
+            probe_c.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            cc = os.environ.get("CC", "cc")
+            probe = subprocess.run(
+                [cc, "-fsanitize=address,undefined", str(probe_c), "-o", str(probe_bin)],
+                capture_output=True,
+                text=True,
+            )
+            if probe.returncode != 0:
+                self.skipTest(
+                    "Host compiler lacks libasan/libubsan runtime "
+                    "(install libasan + libubsan to run live compiler sanitizer test)"
+                )
+        san_main_c = """\
+#include <limits.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "causim/causim.h"
+
+typedef struct {
+    int  armed;
+    int  bug_kind; /* 0=clean, 1=asan heap-oob, 2=ubsan signed overflow */
+    volatile int sink;
+} san_ctx_t;
+
+static void act_noise(causim_sim_t *sim, uint64_t step, void *arg) {
+    (void)sim; (void)step; (void)arg;
+}
+
+static void act_arm(causim_sim_t *sim, uint64_t step, void *arg) {
+    (void)sim; (void)step;
+    ((san_ctx_t *)arg)->armed++;
+}
+
+static void act_trigger(causim_sim_t *sim, uint64_t step, void *arg) {
+    (void)sim; (void)step;
+    san_ctx_t *c = (san_ctx_t *)arg;
+    if (c->armed < 2) {
+        return;
+    }
+    if (c->bug_kind == 1) {
+        uint8_t *buf = (uint8_t *)malloc(8U);
+        if (buf) {
+            buf[12] = 0xABU; /* Real ASan heap-buffer-overflow! */
+            c->sink = buf[12];
+            free(buf);
+        }
+    } else if (c->bug_kind == 2) {
+        volatile int x = INT_MAX;
+        int y = x + c->armed; /* Real UBSan signed-integer-overflow! */
+        c->sink = y;
+    }
+}
+
+int main(int argc, char **argv) {
+    uint64_t seed = 1ULL, fuzz = 1ULL;
+    int bug_kind = 0;
+    const char *script_csv = NULL, *report_path = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) seed = strtoull(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--fuzz") == 0 && i + 1 < argc) fuzz = strtoull(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (strcmp(m, "bug_asan") == 0) bug_kind = 1;
+            else if (strcmp(m, "bug_ubsan") == 0) bug_kind = 2;
+        }
+        else if (strcmp(argv[i], "--script") == 0 && i + 1 < argc) script_csv = argv[++i];
+        else if (strcmp(argv[i], "--report") == 0 && i + 1 < argc) report_path = argv[++i];
+    }
+    for (uint64_t k = 0; k < fuzz; k++) {
+        causim_config_t cfg = causim_config_default();
+        cfg.enable_trace = false;
+        causim_sim_t *sim = causim_sim_create(seed + k, &cfg);
+        san_ctx_t ctx = { .armed = 0, .bug_kind = bug_kind, .sink = 0 };
+        causim_scenario_t sc;
+        causim_scenario_init(&sc, sim, "san_demo");
+        if (report_path && report_path[0]) {
+            causim_scenario_set_checkpoint_report(&sc, report_path);
+        }
+        const causim_scenario_action_cfg_t acts[] = {
+            { .name = "noise",   .weight = 60U, .run = act_noise,   .ctx = &ctx },
+            { .name = "arm",     .weight = 25U, .run = act_arm,     .ctx = &ctx },
+            { .name = "trigger", .weight = 15U, .run = act_trigger, .ctx = &ctx },
+        };
+        for (size_t j = 0; j < 3U; j++) causim_scenario_add_action(&sc, &acts[j]);
+        if (script_csv && script_csv[0]) {
+            uint32_t ids[256]; size_t n = 0;
+            if (causim_script_parse_csv(script_csv, ids, 256U, &n) == CAUSIM_OK) {
+                (void)causim_scenario_run_script(&sc, ids, n);
+            }
+        } else {
+            (void)causim_scenario_run(&sc, 35ULL);
+        }
+        if (report_path && report_path[0]) {
+            (void)causim_report_export_json(sim, &sc, report_path);
+        }
+        causim_sim_destroy(sim);
+    }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="causim_cli_san_") as tmp:
+            proj = Path(tmp) / "san_fw"
+            r = run_cli(["init", str(proj), "--backend", "standalone"])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            (proj / "src" / "main.c").write_text(san_main_c, encoding="utf-8")
+
+            # Build with ASan + UBSan enabled
+            r = run_cli(["build", "--sanitizers", "--build-type", "Debug"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            # 1) Clean mode passes under ASan + UBSan
+            r = run_cli(["sweep", "--mode", "clean", "--seeds", "40", "--jobs", "4"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            # 2) ASan heap-buffer-overflow caught & auto-shrunk to exact 3 steps [1, 1, 2]
+            r = run_cli(
+                [
+                    "sweep",
+                    "--mode", "bug_asan",
+                    "--seeds", "30",
+                    "--jobs", "4",
+                    "--auto-shrink",
+                    "--save-regression", "asan_oob",
+                ],
+                cwd=proj,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("ASan: heap-buffer-overflow", r.stdout)
+
+            fail_rep = json.loads((proj / ".causim" / "last_failure.json").read_text(encoding="utf-8"))
+            self.assertEqual(fail_rep["status"], "CRASH")
+            self.assertEqual(fail_rep["crash"]["tool"], "ASan")
+            self.assertEqual(fail_rep["crash"]["kind"], "heap-buffer-overflow")
+
+            asan_reg = json.loads((proj / "regressions" / "asan_oob.script").read_text(encoding="utf-8"))
+            self.assertEqual(asan_reg["script"], [1, 1, 2])
+            self.assertEqual(asan_reg["crash_kind"], "ASan: heap-buffer-overflow")
+
+            # 3) UBSan signed-integer-overflow caught (via halt_on_error=1) & auto-shrunk to [1, 1, 2]
+            r = run_cli(
+                [
+                    "sweep",
+                    "--mode", "bug_ubsan",
+                    "--seeds", "30",
+                    "--jobs", "4",
+                    "--auto-shrink",
+                    "--save-regression", "ubsan_ovf",
+                ],
+                cwd=proj,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("UBSan: signed-integer-overflow", r.stdout)
+
+            ub_reg = json.loads((proj / "regressions" / "ubsan_ovf.script").read_text(encoding="utf-8"))
+            self.assertEqual(ub_reg["script"], [1, 1, 2])
+            self.assertEqual(ub_reg["crash_kind"], "UBSan: signed-integer-overflow")
+
+            # 4) Replay both archived sanitizer regressions
+            r = run_cli(["replay", "--expect-fail"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("passed=2 failed=0", r.stdout)
+            self.assertIn("[ASan: heap-buffer-overflow]", r.stdout)
+            self.assertIn("[UBSan: signed-integer-overflow]", r.stdout)
+
+            # 5) Status shows last_crash
+            r = run_cli(["status"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("last_crash", r.stdout)
 
 
 if __name__ == "__main__":

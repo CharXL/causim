@@ -18,6 +18,11 @@ import sys
 import tempfile
 import time
 
+try:
+    from tools.sanitizer_parse import detect_crash, enrich_crash_report, sanitizer_env
+except ImportError:
+    from sanitizer_parse import detect_crash, enrich_crash_report, sanitizer_env
+
 
 def format_script_csv(script: list[int]) -> str:
     return ",".join(str(x) for x in script)
@@ -73,7 +78,7 @@ def trial_fails(
     mode: str | None,
     match_reason: str | None,
 ) -> tuple[bool, str]:
-    if not script and native_sim:
+    if not script:
         return False, ""
     report_tmp = None
     try:
@@ -89,19 +94,28 @@ def trial_fails(
             mode,
             report_path=report_tmp,
         )
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=sanitizer_env())
         if proc.returncode == 0:
             return False, ""
+
+        raw_out = f"{proc.stdout}\n{proc.stderr}"
+        crash = detect_crash(proc.returncode, raw_out)
 
         reason = ""
         if report_tmp and os.path.exists(report_tmp) and os.path.getsize(report_tmp) > 0:
             try:
                 with open(report_tmp, "r", encoding="utf-8") as fp:
-                    reason = str(json.load(fp).get("reason", ""))
+                    rep_doc = json.load(fp)
+                    if not rep_doc.get("passed", True):
+                        reason = str(rep_doc.get("reason", ""))
             except (OSError, json.JSONDecodeError):
                 reason = ""
 
-        combined = f"{reason}\n{proc.stdout}\n{proc.stderr}"
+        if crash and (not reason or reason == "PASS"):
+            reason = crash.summary
+
+        crash_token = crash.match_token if crash else ""
+        combined = f"{reason}\n{crash_token}\n{raw_out}"
         if match_reason and match_reason not in combined:
             return False, reason
         return True, reason or (proc.stderr.strip() or proc.stdout.strip())
@@ -208,6 +222,11 @@ def main() -> int:
         help="Substring required in failure reason/output so shrinking stays on the same bug",
     )
     parser.add_argument(
+        "--match-sanitizer",
+        action="store_true",
+        help="Pin shrinking to the report's sanitizer/signal crash signature (e.g. 'ASan: heap-buffer-overflow')",
+    )
+    parser.add_argument(
         "--max-trials",
         type=int,
         default=0,
@@ -236,7 +255,10 @@ def main() -> int:
 
     initial_script = [int(x) for x in sc["action_script"]]
     action_names = {int(a["id"]): str(a["name"]) for a in sc.get("actions", [])}
+    crash_meta = rep.get("crash") if isinstance(rep.get("crash"), dict) else None
     match_reason = args.match_reason or None
+    if not match_reason and args.match_sanitizer and crash_meta:
+        match_reason = str(crash_meta.get("match_token") or "") or None
     mode = args.mode or None
     cmd_template = args.cmd_template or None
 
@@ -283,6 +305,8 @@ def main() -> int:
             "shrunk_steps": len(shrunk),
             "reason": final_reason.splitlines()[0] if final_reason else "",
         }
+        if crash_meta:
+            reg_doc["crash_kind"] = str(crash_meta.get("match_token", ""))
         os.makedirs(os.path.dirname(os.path.abspath(args.out_script)), exist_ok=True)
         with open(args.out_script, "w", encoding="utf-8") as fp:
             json.dump(reg_doc, fp, indent=2)
@@ -300,8 +324,11 @@ def main() -> int:
             report_path=args.out_report or None,
             trace_path=args.out_trace or None,
         )
-        subprocess.run(cmd, capture_output=True, text=True)
+        out_proc = subprocess.run(cmd, capture_output=True, text=True, env=sanitizer_env())
         if args.out_report:
+            enrich_crash_report(
+                args.out_report, seed, out_proc.returncode, out_proc.stdout + out_proc.stderr
+            )
             print(f"  out_report : {args.out_report}")
         if args.out_trace:
             print(f"  out_trace  : {args.out_trace}")

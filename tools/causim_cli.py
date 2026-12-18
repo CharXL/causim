@@ -26,6 +26,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+try:
+    from tools.sanitizer_parse import detect_crash, enrich_crash_report, sanitizer_env
+except ImportError:
+    from sanitizer_parse import detect_crash, enrich_crash_report, sanitizer_env
+
 TOOLS_DIR = Path(__file__).resolve().parent
 CAUSIM_ROOT = TOOLS_DIR.parent
 MANIFEST_NAME = "causim.json"
@@ -365,6 +370,9 @@ static int run_one(uint64_t seed, bool bug_demo, const char *script_csv,
     causim_scenario_init(&sc, sim, "__CAUSIM_NAME__");
     causim_scenario_attach_gate(&sc, &h.stall_gate);
     causim_scenario_set_step_hook(&sc, on_step, &h);
+    if (report_path && report_path[0] != '\\0') {
+        causim_scenario_set_checkpoint_report(&sc, report_path);
+    }
 
     const causim_scenario_action_cfg_t actions[] = {
         { .name = "emit_low",     .weight = 45U, .run = act_low,          .ctx = &h },
@@ -843,7 +851,15 @@ def cmd_build(args: argparse.Namespace) -> int:
     jobs = str(args.jobs or (os.cpu_count() or 4))
     build_cmd = ["cmake", "--build", str(build_dir), "-j", jobs]
     print(f"[causim build] Building with -j{jobs}")
-    return subprocess.run(build_cmd, env=env).returncode
+    proc = subprocess.run(build_cmd, env=env)
+    if proc.returncode != 0 and args.sanitizers:
+        print(
+            "[causim build] Hint: if linking failed on missing libasan/libubsan, install the "
+            "sanitizer runtime packages (e.g. 'sudo dnf install libasan libubsan' on RHEL/Fedora "
+            "or 'sudo apt install libasan8 libubsan1' on Debian/Ubuntu).",
+            file=sys.stderr,
+        )
+    return proc.returncode
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -889,7 +905,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
     if args.verbose:
         print(f"[causim run] exec: {' '.join(shlex.quote(c) for c in cmd)}")
-    proc = subprocess.run(cmd, env=env)
+    run_env = sanitizer_env(env)
+    if report_path:
+        proc = subprocess.run(cmd, env=run_env, capture_output=True, text=True)
+        if proc.stdout:
+            sys.stdout.write(proc.stdout)
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+        if proc.returncode != 0:
+            enrich_crash_report(report_path, seed, proc.returncode, proc.stdout + proc.stderr)
+        return proc.returncode
+    proc = subprocess.run(cmd, env=run_env)
     return proc.returncode
 
 
@@ -901,6 +927,7 @@ def _invoke_shrink(
     out_script: Path | None,
     out_report: Path | None,
     out_trace: Path | None,
+    match_sanitizer: bool = True,
 ) -> int:
     cmd = [
         sys.executable,
@@ -916,6 +943,8 @@ def _invoke_shrink(
         cmd.extend(["--cmd-template", cfg["cmd_template"]])
     if match_reason:
         cmd.extend(["--match-reason", match_reason])
+    elif match_sanitizer:
+        cmd.append("--match-sanitizer")
     if max_trials > 0:
         cmd.extend(["--max-trials", str(max_trials)])
     if out_script:
@@ -925,7 +954,7 @@ def _invoke_shrink(
     if out_trace:
         cmd.extend(["--out-trace", str(out_trace)])
 
-    rc = subprocess.run(cmd, env=cfg["env"]).returncode
+    rc = subprocess.run(cmd, env=sanitizer_env(cfg["env"])).returncode
     if rc == 0 and out_script and out_script.is_file():
         env_overrides = cfg.get("env_overrides") or {}
         if env_overrides:
@@ -1132,15 +1161,17 @@ def cmd_replay(args: argparse.Namespace) -> int:
             script_csv=script_csv,
             mode_override=mode_override,
         )
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=sanitizer_env(env))
         ok = (proc.returncode != 0) if args.expect_fail else (proc.returncode == 0)
         tag = "PASS" if ok else "FAIL"
         if ok:
             passed += 1
         else:
             failed += 1
+        crash = detect_crash(proc.returncode, proc.stdout + proc.stderr) if proc.returncode != 0 else None
+        crash_tag = f" [{crash.match_token}]" if crash else ""
         print(
-            f"  [{tag}] {sf.name} (seed={reg['seed']} steps={len(reg['script'])} rc={proc.returncode})"
+            f"  [{tag}] {sf.name} (seed={reg['seed']} steps={len(reg['script'])} rc={proc.returncode}){crash_tag}"
         )
         if not ok and (proc.stderr.strip() or proc.stdout.strip()):
             first_line = (proc.stderr.strip() or proc.stdout.strip()).splitlines()[0]
@@ -1177,6 +1208,14 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
         if meta.get("failure_report"):
             print(f"  last_failure : {meta['failure_report']}")
+            fp_fail = Path(meta["failure_report"])
+            if fp_fail.is_file():
+                try:
+                    fdoc = json.loads(fp_fail.read_text(encoding="utf-8"))
+                    if isinstance(fdoc.get("crash"), dict) and fdoc["crash"].get("summary"):
+                        print(f"  last_crash   : {fdoc['crash']['summary']}")
+                except (OSError, json.JSONDecodeError):
+                    pass
     else:
         print("  last_sweep   : (none)")
     return 0

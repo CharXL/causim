@@ -15,6 +15,11 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
+try:
+    from tools.sanitizer_parse import detect_crash, enrich_crash_report, sanitizer_env
+except ImportError:
+    from sanitizer_parse import detect_crash, enrich_crash_report, sanitizer_env
+
 
 def build_cmd(
     binary: str,
@@ -65,7 +70,7 @@ def run_batch(
     cmd_template: str | None,
 ) -> tuple[int, str]:
     cmd = build_cmd(binary, mode, start_seed, count, native_sim, cmd_template)
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=sanitizer_env())
     return proc.returncode, proc.stdout + proc.stderr
 
 
@@ -132,7 +137,7 @@ def main() -> int:
             s, n = futs[fut]
             completed_seeds += n
             if rc != 0:
-                failures.append((s, out.strip()))
+                failures.append((s, n, rc, out.strip()))
 
     elapsed = time.monotonic() - t0
     rate = completed_seeds / elapsed if elapsed > 0 else 0.0
@@ -145,21 +150,45 @@ def main() -> int:
     )
     if failures:
         failures.sort(key=lambda item: item[0])
-        first_seed, first_out = failures[0]
-        print(f"\nFirst failure (batch start seed={first_seed}):")
+        first_seed, first_count, first_rc, first_out = failures[0]
+        first_crash = detect_crash(first_rc, first_out)
+        print(f"\nFirst failure (batch start seed={first_seed}, rc={first_rc}):")
+        if first_crash:
+            print(f"[causim seed_runner] Detected crash: {first_crash.summary}")
         print(first_out)
         if args.trace_on_fail or args.report_on_fail:
-            repro_cmd = build_cmd(
-                args.bin,
-                mode,
-                first_seed,
-                1,
-                args.native_sim,
-                cmd_template,
-                args.trace_on_fail or None,
-                args.report_on_fail or None,
-            )
-            subprocess.run(repro_cmd, capture_output=True, text=True)
+            repro_seed = first_seed
+            repro_proc = None
+            repro_out = ""
+            # In batched standalone mode, locate the exact failing seed within the batch
+            for cand_seed in range(first_seed, first_seed + max(1, first_count)):
+                repro_cmd = build_cmd(
+                    args.bin,
+                    mode,
+                    cand_seed,
+                    1,
+                    args.native_sim,
+                    cmd_template,
+                    args.trace_on_fail or None,
+                    args.report_on_fail or None,
+                )
+                repro_proc = subprocess.run(
+                    repro_cmd, capture_output=True, text=True, env=sanitizer_env()
+                )
+                repro_out = repro_proc.stdout + repro_proc.stderr
+                repro_seed = cand_seed
+                if repro_proc.returncode != 0:
+                    break
+            assert repro_proc is not None
+            if args.report_on_fail:
+                crash = enrich_crash_report(
+                    args.report_on_fail, repro_seed, repro_proc.returncode, repro_out
+                )
+                if crash:
+                    print(
+                        f"[causim seed_runner] Enriched crash report "
+                        f"(seed={repro_seed}, {crash.match_token})"
+                    )
             if args.trace_on_fail:
                 print(f"[causim seed_runner] Repro trace saved to {args.trace_on_fail}")
             if args.report_on_fail:

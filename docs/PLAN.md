@@ -107,9 +107,9 @@
 ### v0.5 (Next — Deeper Firmware Bug-Finding Power)
 Focus: catch subtle memory bugs, deep multi-step state bugs, and concurrency races automatically without requiring users to hand-predict every failure mode.
 
-- [ ] **First-Class ASan / UBSan Integration**:
-  - Provide CMake & Zephyr `native_sim` sanitizer build presets (`-fsanitize=address,undefined`) so out-of-bounds reads/writes, use-after-free, stack overflows, and integer UB are caught automatically even when no explicit domain oracle checks for them.
-  - Extend `tools/seed_runner.py` and `tools/shrink_runner.py` to recognize sanitizer stderr signatures and shrink sanitizer crashes down to minimal deterministic action scripts.
+- [x] **First-Class ASan / UBSan Integration**:
+  - Crash-safe incremental action-script checkpointing (`causim_scenario_set_checkpoint_report`, auto-enabled in `backends/zephyr_nsi` and CLI templates whenever `--report` is passed) so mid-action ASan/UBSan/SIGABRT/SIGSEGV aborts still preserve the exact `action_script` on disk with zero overhead during normal fuzzing.
+  - Built-in sanitizer/signal classifier & report enricher (`tools/sanitizer_parse.py`) enforcing `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1` across `seed_runner.py`, `shrink_runner.py` (`--match-sanitizer`), and `causim_cli.py` (`causim build --sanitizers` for both standalone and Zephyr `native_sim` `CONFIG_ASAN=y` + `CONFIG_UBSAN=y`).
 - [ ] **Coverage & State-Space Guided DST (Corpus-Guided Exploration)**:
   - Add an optional lightweight coverage/state feedback hook in `libcausim` (`-fsanitize-coverage=trace-pc-guard` edge bitmap + user-optional `causim_state_hash()`).
   - Evolve `tools/seed_runner.py` from blind random seed sweeps to corpus-guided exploration: retain action prefixes and fault masks that hit novel code edges or firmware FSM states, then mutate subsequent steps/faults from those frontiers.

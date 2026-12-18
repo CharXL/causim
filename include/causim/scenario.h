@@ -116,9 +116,15 @@ typedef struct causim_scenario {
     size_t                    history_count;
     uint64_t                  total_steps_executed;
     bool                      history_truncated;
+    const char               *checkpoint_report_path;
 } causim_scenario_t;
 
 void causim_scenario_init(causim_scenario_t *sc, causim_sim_t *sim, const char *name);
+
+/* Optional crash-safe checkpoint path: when set (e.g. during --report-on-fail),
+ * causim exports the incremental JSON report right before each action runs so
+ * ASan/UBSan/SIGABRT crashes still leave an intact action_script for shrinking. */
+void causim_scenario_set_checkpoint_report(causim_scenario_t *sc, const char *json_path);
 
 /* Register an action; returns non-negative action_id or negative causim_status_t. */
 int  causim_scenario_add_action(causim_scenario_t *sc,

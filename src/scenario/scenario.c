@@ -191,6 +191,13 @@ void causim_scenario_set_step_hook(causim_scenario_t *sc,
     sc->on_step_ctx = ctx;
 }
 
+void causim_scenario_set_checkpoint_report(causim_scenario_t *sc, const char *json_path) {
+    if (!sc) {
+        return;
+    }
+    sc->checkpoint_report_path = (json_path && json_path[0]) ? json_path : NULL;
+}
+
 static causim_status_t scenario_execute_action(causim_scenario_t *sc, uint32_t action_id) {
     if (!sc || !sc->sim || action_id >= sc->action_count) {
         return CAUSIM_ERR_INVALID_ARG;
@@ -220,6 +227,12 @@ static causim_status_t scenario_execute_action(causim_scenario_t *sc, uint32_t a
                         causim_sim_current_fiber(sim),
                         step_idx, (uint64_t)action_id,
                         a->is_fault ? 1U : 0U, a->name);
+
+    /* Flush action_script before invoking the action so ASan/UBSan/SIGSEGV aborts
+     * mid-action still preserve the full repro script on disk for shrinking. */
+    if (sc->checkpoint_report_path && sc->checkpoint_report_path[0]) {
+        (void)causim_report_export_json(sim, sc, sc->checkpoint_report_path);
+    }
 
     a->run(sim, step_idx, a->ctx);
 

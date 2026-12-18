@@ -158,6 +158,9 @@ causim_status_t causim_nsi_run_scenario(causim_scenario_t *sc, uint64_t num_step
         return CAUSIM_ERR_INVALID_ARG;
     }
     causim_nsi_set_scenario(sc);
+    if (g_cli_report_path && g_cli_report_path[0]) {
+        causim_scenario_set_checkpoint_report(sc, g_cli_report_path);
+    }
     if (g_cli_script && g_cli_script[0]) {
         static uint32_t script_buf[CAUSIM_SCENARIO_MAX_HISTORY];
         size_t count = 0U;
