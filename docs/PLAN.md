@@ -65,7 +65,22 @@
 - [x] Ship **Backend 3: QEMU / External Emulator Lockstep Co-Sim Engine** (`backends/qemu_cosim/`): 72-byte deterministic binary wire protocol, server + client C11 library, 2-process `cosim_qemu_demo`, and `test_cosim` CTest suite.
 - [x] Upgrade `tools/seed_runner.py` with `--native-sim`, `--cmd-template`, and `--trace-on-fail` automatic Perfetto trace capture.
 
-### v0.4 (Next — Real Emulator Integration & Fast Reset)
+### v0.4a (Delivered Now — Scenario & Bricks Authoring Layer)
+- [x] **Deterministic Scenario Engine (`include/detbus/scenario.h`, `src/scenario/scenario.c`)**:
+  - Weighted random action scheduler (`detbus_scenario_run`) with preconditions (`can_run`), cooldowns, external step hook, action history recording, and deterministic explicit script replay (`detbus_scenario_run_script`) as the foundation for automated shrinking.
+  - Reusable `detbus_fault_gate_t` (`OFF`, `PROB_PPM`, `ONESHOT_AT`, `EVERY_N`, `MASK64`) with hit budgets, cooldowns, and automatic Perfetto tracing.
+- [x] **5 Reusable Verification Bricks (`include/detbus/bricks.h`, `src/bricks/bricks.c`)**:
+  - `detbus_pair_tracker_t` (request/response reconciliation, cross-talk, payload hash, timeout, cancel/late-reply);
+  - `detbus_ring_oracle_t` (strict FIFO wrap-around & accounted overwrite log-ring ordering);
+  - `detbus_pool_oracle_t` (shared pool exhaustion, critical-class reserve starvation, double-free, drain leak);
+  - `detbus_poison` & `detbus_canary_guard_t` (stale slab poison leak & leading/trailing OOB guard bands);
+  - `detbus_liveness_oracle_t` (multi-service / multi-VF isolation & head-of-line starvation watchdog).
+- [x] **Structured JSON Run / Failure Reports (`detbus.report.v1`)**:
+  - `detbus_report_export_json()` + `--detbus-report=<path>` in `backends/zephyr_nsi` + `--report-on-fail <path>` in `tools/seed_runner.py`.
+
+### v0.4b / v0.4c (Next — Automatic Shrinking & Fast QEMU Integration)
+- [ ] **Automated Fault-Sequence & Action-Script Shrinking (Delta Debugging)**:
+  - Minimize a failing `detbus_scenario` action script or `detbus_fault_gate` bitmask (`MASK64`) down to the smallest reproducing sequence automatically.
 - [ ] **Upstream QEMU Reference Device & Bridge**:
   - Provide a minimal, upstream-compatible QEMU `qtest` / virtual PCI/MMIO Co-Sim adapter targeting standard `qemu_cortex_a53` (no proprietary boards in this repo), enforcing deterministic `-icount` lockstep.
 - [ ] **Fast Post-Boot Snapshot Reset for QEMU**:
@@ -75,12 +90,8 @@
 - [ ] **Shared-Memory `mmap` / `memfd` Fast Path for Co-Sim**:
   - Add optional zero-copy shared RAM region mapping alongside the RPC control channel for high-bandwidth DMA/ring fuzzing.
 
-### v0.5 (High-Leverage Reusable DST Primitives)
-- [ ] **Fault-Sequence Shrinking (Delta Debugging)**:
-  - Record an explicit fault decision log per seed (IRQ drops, storms, reorder picks, injected error returns) and automatically minimize a failing 5,000-step seed down to the smallest reproducing fault sequence.
-- [ ] **Built-In Reusable Host↔Device Protocol & Hardware Fault Models**:
-  - Flash power-loss tear & bit-flip fault model;
-  - Generic circular-ring producer/consumer invariant checker (wrap-around overrun, torn descriptor, monotonic sequence, 1:1 request-reply pairing);
-  - Resource-pool starvation & cross-domain backpressure watchdog.
+### v0.5 (Coverage-Guided Exploration & Hardware Fault Models)
+- [ ] **Flash Power-Loss Tear & Bit-Flip Fault Model**:
+  - Torn-write and crash-recovery invariant oracle for non-volatile storage & firmware A/B image tables.
 - [ ] **Coverage / State-Space Guided Seed Scheduling**:
   - Feed branch/edge coverage or firmware FSM state transitions back into `seed_runner.py` to prioritize seeds exploring novel fault combinations.

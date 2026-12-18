@@ -24,6 +24,7 @@ def build_cmd(
     native_sim: bool,
     cmd_template: str | None,
     trace_path: str | None = None,
+    report_path: str | None = None,
 ) -> list[str]:
     if cmd_template:
         rendered = cmd_template.format(
@@ -32,6 +33,7 @@ def build_cmd(
             seed=start_seed,
             count=count,
             trace=trace_path or "",
+            report=report_path or "",
         )
         return shlex.split(rendered)
 
@@ -39,6 +41,8 @@ def build_cmd(
         cmd = [binary, f"--detbus-seed={start_seed}"]
         if trace_path:
             cmd.append(f"--detbus-trace={trace_path}")
+        if report_path:
+            cmd.append(f"--detbus-report={report_path}")
         return cmd
 
     cmd = [binary]
@@ -47,6 +51,8 @@ def build_cmd(
     cmd.extend(["--seed", str(start_seed), "--fuzz", str(count)])
     if trace_path:
         cmd.extend(["--trace", trace_path])
+    if report_path:
+        cmd.extend(["--report", report_path])
     return cmd
 
 
@@ -84,12 +90,17 @@ def main() -> int:
     parser.add_argument(
         "--cmd-template",
         default="",
-        help="Custom command template with {bin}, {seed}, {count}, {mode}, {trace}",
+        help="Custom command template with {bin}, {seed}, {count}, {mode}, {trace}, {report}",
     )
     parser.add_argument(
         "--trace-on-fail",
         default="",
         help="Re-run the first failing seed and write a Perfetto JSON trace to this path",
+    )
+    parser.add_argument(
+        "--report-on-fail",
+        default="",
+        help="Re-run the first failing seed and write a structured JSON failure report to this path",
     )
     args = parser.parse_args()
 
@@ -137,12 +148,22 @@ def main() -> int:
         first_seed, first_out = failures[0]
         print(f"\nFirst failure (batch start seed={first_seed}):")
         print(first_out)
-        if args.trace_on_fail:
+        if args.trace_on_fail or args.report_on_fail:
             repro_cmd = build_cmd(
-                args.bin, mode, first_seed, 1, args.native_sim, cmd_template, args.trace_on_fail
+                args.bin,
+                mode,
+                first_seed,
+                1,
+                args.native_sim,
+                cmd_template,
+                args.trace_on_fail or None,
+                args.report_on_fail or None,
             )
             subprocess.run(repro_cmd, capture_output=True, text=True)
-            print(f"[detbus seed_runner] Repro trace saved to {args.trace_on_fail}")
+            if args.trace_on_fail:
+                print(f"[detbus seed_runner] Repro trace saved to {args.trace_on_fail}")
+            if args.report_on_fail:
+                print(f"[detbus seed_runner] Failure report saved to {args.report_on_fail}")
         return 1
     return 0
 

@@ -7,5 +7,7 @@
 #include "detbus/virq.h"
 #include "detbus/checker.h"
 #include "detbus/trace.h"
+#include "detbus/scenario.h"
+#include "detbus/bricks.h"
 
 #endif /* DETBUS_H */

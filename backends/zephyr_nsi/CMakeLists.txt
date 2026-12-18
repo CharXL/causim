@@ -26,6 +26,8 @@ if(CONFIG_DETBUS_NSI)
     ${DETBUS_ROOT}/src/virq/virq.c
     ${DETBUS_ROOT}/src/checker/checker.c
     ${DETBUS_ROOT}/src/trace/trace.c
+    ${DETBUS_ROOT}/src/scenario/scenario.c
+    ${DETBUS_ROOT}/src/bricks/bricks.c
     ${CMAKE_CURRENT_LIST_DIR}/src/detbus_nsi_bridge.c
   )
 

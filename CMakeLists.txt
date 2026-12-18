@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(deterministic-bus VERSION 0.3.0 LANGUAGES C ASM)
+project(deterministic-bus VERSION 0.4.0 LANGUAGES C ASM)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -17,6 +17,8 @@ set(DETBUS_CORE_SOURCES
     src/virq/virq.c
     src/checker/checker.c
     src/trace/trace.c
+    src/scenario/scenario.c
+    src/bricks/bricks.c
 )
 
 if(DETBUS_ENABLE_FIBERS)
@@ -127,6 +129,11 @@ if(DETBUS_BUILD_TESTS)
             add_test(NAME ${t} COMMAND ${t})
         endforeach()
     endif()
+
+    add_executable(test_bricks_scenario tests/test_bricks_scenario.c)
+    target_link_libraries(test_bricks_scenario PRIVATE detbus)
+    target_compile_options(test_bricks_scenario PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    add_test(NAME test_bricks_scenario COMMAND test_bricks_scenario)
 
     add_executable(test_cosim tests/test_cosim.c)
     target_link_libraries(test_cosim PRIVATE detbus_cosim)

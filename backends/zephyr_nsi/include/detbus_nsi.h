@@ -25,6 +25,15 @@ uint64_t detbus_nsi_cli_seed(void);
 /** Return the optional trace output path passed via CLI (--detbus-trace). */
 const char *detbus_nsi_cli_trace_path(void);
 
+/** Return the optional JSON report output path passed via CLI (--detbus-report). */
+const char *detbus_nsi_cli_report_path(void);
+
+/**
+ * Optionally attach a detbus_scenario_t so detbus_nsi_finish() includes its
+ * action history and fault-gate statistics in --detbus-report JSON output.
+ */
+void detbus_nsi_set_scenario(const detbus_scenario_t *sc);
+
 /**
  * Map a detbus_virq vector [0..DETBUS_MAX_IRQ_VECTORS-1] onto a real
  * native_sim hardware IRQ line [0..N_IRQS-1] (delivered via hw_irq_ctrl_set_irq).

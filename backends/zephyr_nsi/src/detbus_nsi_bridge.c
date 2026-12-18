@@ -30,11 +30,13 @@ extern void     detbus_nsi_hw_schedule_us(uint64_t target_us);
 extern void     detbus_nsi_hw_raise_irq(unsigned int nsi_irq_line);
 extern uint64_t detbus_nsi_hw_now_us(void);
 
-static detbus_sim_t *g_sim = NULL;
-static uint64_t      g_cli_seed = (uint64_t)CONFIG_DETBUS_NSI_DEFAULT_SEED;
-static const char   *g_cli_trace_path = NULL;
-static bool          g_irq_bound[DETBUS_MAX_IRQ_VECTORS];
-static unsigned int  g_irq_map[DETBUS_MAX_IRQ_VECTORS];
+static detbus_sim_t            *g_sim = NULL;
+static const detbus_scenario_t *g_scenario = NULL;
+static uint64_t                 g_cli_seed = (uint64_t)CONFIG_DETBUS_NSI_DEFAULT_SEED;
+static const char              *g_cli_trace_path = NULL;
+static const char              *g_cli_report_path = NULL;
+static bool                     g_irq_bound[DETBUS_MAX_IRQ_VECTORS];
+static unsigned int             g_irq_map[DETBUS_MAX_IRQ_VECTORS];
 
 static void detbus_nsi_irq_sink(detbus_sim_t *sim, uint32_t vector, void *ctx) {
     (void)sim;
@@ -93,6 +95,15 @@ static void detbus_nsi_register_cmdline(void) {
             .dest = (void *)&g_cli_trace_path,
             .descript = "Output path for Perfetto JSON causal trace",
         },
+        {
+            .is_mandatory = false,
+            .is_switch = false,
+            .option = "detbus-report",
+            .name = "path",
+            .type = 's',
+            .dest = (void *)&g_cli_report_path,
+            .descript = "Output path for structured JSON run/failure report",
+        },
         ARG_TABLE_ENDMARKER,
     };
     nsi_add_command_line_opts(detbus_args);
@@ -120,11 +131,20 @@ const char *detbus_nsi_cli_trace_path(void) {
     return g_cli_trace_path;
 }
 
+const char *detbus_nsi_cli_report_path(void) {
+    return g_cli_report_path;
+}
+
+void detbus_nsi_set_scenario(const detbus_scenario_t *sc) {
+    g_scenario = sc;
+}
+
 detbus_sim_t *detbus_nsi_init(uint64_t seed, const detbus_config_t *cfg) {
     if (g_sim) {
         detbus_sim_destroy(g_sim);
         g_sim = NULL;
     }
+    g_scenario = NULL;
     memset(g_irq_bound, 0, sizeof(g_irq_bound));
     memset(g_irq_map, 0, sizeof(g_irq_map));
 
@@ -188,6 +208,10 @@ detbus_run_result_t detbus_nsi_finish(const char *trace_json_path) {
     const char *path = (trace_json_path && trace_json_path[0]) ? trace_json_path : g_cli_trace_path;
     if (path && path[0]) {
         (void)detbus_trace_export_perfetto(detbus_sim_trace(g_sim), path);
+    }
+
+    if (g_cli_report_path && g_cli_report_path[0]) {
+        (void)detbus_report_export_json(g_sim, g_scenario, g_cli_report_path);
     }
 
     return res;

@@ -9,15 +9,16 @@ Rather than re-implementing fake RTOS headers, `deterministic-bus` delegates rea
 
 See [`docs/PLAN.md`](docs/PLAN.md) for the full architecture and roadmap.
 
-## Architecture (v0.3): One OS-Agnostic Core, Three Backends
+## Architecture (v0.4): One OS-Agnostic Core, Scenario & Bricks Layer, Three Backends
 
 | Component | Path | Purpose |
 |---|---|---|
 | **`libdetbus` Core** | `include/detbus/`, `src/` | Pure ISO C11 PRNG, `vbus` (weak memory & 64B non-coherent cache), `virq` (delay/drop/storm + external sink), `checker` (invariants/FSM/liveness), `trace` (Perfetto JSON), and External-Clock Driven API (`detbus_sim_step_to_ns`) |
+| **Scenario & Bricks Layer** | `include/detbus/{scenario,bricks}.h`, `src/{scenario,bricks}/` | Declarative weighted action scheduler (`detbus_scenario`), replayable scripts, deterministic `detbus_fault_gate`, 5 reusable oracles (`pair_tracker`, `ring_oracle`, `pool_oracle`, `poison/canary`, `liveness_oracle`), and structured `detbus.report.v1` JSON failure reports |
 | **Backend 1: Standalone Fibers** | `src/kernel/ctx_x86_64.S` | Fast in-process x86_64 fiber scheduler for pure-C protocol fuzzing & built-in bug zoos (disable with `-DDETBUS_ENABLE_FIBERS=OFF` on non-x86_64 hosts) |
 | **Backend 2: Zephyr `native_sim`** | `backends/zephyr_nsi/` | Standard Zephyr module (`module.yml`, `Kconfig`, `CMakeLists.txt`) bridging `libdetbus` directly into `nsi_hw_scheduler` (`NSI_HW_EVENT`) and `hw_irq_ctrl_set_irq` — **100% real upstream Zephyr, zero fake OS headers** |
 | **Backend 3: QEMU / External Co-Sim** | `backends/qemu_cosim/` | Fixed 72-byte binary lockstep RPC over `AF_UNIX` (`STEP`, `MMIO`, `SHM`, `BARRIER`, `DMA_FLUSH/INV`, synchronous `IRQ` delivery) for QEMU (`-icount`), Renode, or custom emulators |
-| **Tools** | `tools/` | `seed_runner.py` (parallel fuzzing for standalone / `--native-sim` / `--cmd-template` + `--trace-on-fail`) and `ras_viz.py` (interactive offline HTML/SVG SoC topology replayer) |
+| **Tools** | `tools/` | `seed_runner.py` (parallel fuzzing for standalone / `--native-sim` / `--cmd-template` + `--trace-on-fail` / `--report-on-fail`) and `ras_viz.py` (interactive offline HTML/SVG SoC topology replayer) |
 
 ## Quick Start (1 Minute)
 
@@ -83,7 +84,8 @@ west build -b native_sim/native/64 path/to/your_app -- \
   -DCONFIG_DETBUS_NSI=y
 
 # Fuzz the real Zephyr native_sim binary in parallel (1 seed per isolated process)
-python3 tools/seed_runner.py --bin ./build/zephyr/zephyr.exe --native-sim --seeds 1000 --trace-on-fail fail.json
+python3 tools/seed_runner.py --bin ./build/zephyr/zephyr.exe --native-sim \
+  --seeds 1000 --trace-on-fail fail.json --report-on-fail report.json
 ```
 
 ### 5. Multi-Core Parallel Seed Fuzzing
