@@ -1,7 +1,7 @@
 /*
  * Minimal x86_64 System V AMD64 ABI stackful fiber context switch.
  *
- * struct detbus_ctx layout:
+ * struct causim_ctx layout:
  *   0x00: rsp
  *   0x08: rbx
  *   0x10: rbp
@@ -13,9 +13,9 @@
 
 .text
 
-.globl detbus_ctx_swap
-.type detbus_ctx_swap, @function
-detbus_ctx_swap:
+.globl causim_ctx_swap
+.type causim_ctx_swap, @function
+causim_ctx_swap:
     /* Save callee-saved registers into *from (%rdi) */
     movq %rsp, 0x00(%rdi)
     movq %rbx, 0x08(%rdi)
@@ -35,18 +35,18 @@ detbus_ctx_swap:
     movq 0x30(%rsi), %r15
 
     ret
-.size detbus_ctx_swap, .-detbus_ctx_swap
+.size causim_ctx_swap, .-causim_ctx_swap
 
-.globl detbus_ctx_trampoline
-.type detbus_ctx_trampoline, @function
-detbus_ctx_trampoline:
-    /* On entry after ret from detbus_ctx_swap, %rsp is 16-byte aligned.
+.globl causim_ctx_trampoline
+.type causim_ctx_trampoline, @function
+causim_ctx_trampoline:
+    /* On entry after ret from causim_ctx_swap, %rsp is 16-byte aligned.
      * Calling *%r14 pushes an 8-byte return address, so C entry sees %rsp % 16 == 8. */
     movq %r12, %rdi
     movq %r13, %rsi
     call *%r14
     /* Fiber entry must never return; trap if it does. */
     ud2
-.size detbus_ctx_trampoline, .-detbus_ctx_trampoline
+.size causim_ctx_trampoline, .-causim_ctx_trampoline
 
 .section .note.GNU-stack,"",@progbits

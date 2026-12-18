@@ -15,13 +15,13 @@ typedef struct ras_ctx {
     ras_bug_mode_t mode;
 
     /* Dynamically registered SoC IP agents */
-    detbus_agent_id_t ag_host;
-    detbus_agent_id_t ag_pcie;
-    detbus_agent_id_t ag_ras_fw;
-    detbus_agent_id_t ag_hbm0;
-    detbus_agent_id_t ag_dma0;
-    detbus_agent_id_t ag_npu0;
-    detbus_agent_id_t ag_npu1;
+    causim_agent_id_t ag_host;
+    causim_agent_id_t ag_pcie;
+    causim_agent_id_t ag_ras_fw;
+    causim_agent_id_t ag_hbm0;
+    causim_agent_id_t ag_dma0;
+    causim_agent_id_t ag_npu0;
+    causim_agent_id_t ag_npu1;
 
     int ras_fsm_id;
 
@@ -40,16 +40,16 @@ typedef struct ras_ctx {
     uint32_t pending_ce_burst;
     bool     pending_ue;
     uint64_t pending_ue_flow;
-    detbus_agent_id_t pending_ue_src;
+    causim_agent_id_t pending_ue_src;
     bool     pending_aer;
     uint64_t pending_aer_flow;
     bool     pending_host_reset;
 
-    detbus_event_t fw_ev;
-    detbus_event_t host_irq_ev;
-    detbus_event_t dma_ev;
-    detbus_event_t npu0_ev;
-    detbus_event_t job_done_ev;
+    causim_event_t fw_ev;
+    causim_event_t host_irq_ev;
+    causim_event_t dma_ev;
+    causim_event_t npu0_ev;
+    causim_event_t job_done_ev;
 
     /* Compute0 job pipeline & Compute1 independent liveness */
     ras_job_t active_job;
@@ -64,7 +64,7 @@ typedef struct ras_ctx {
     bool      fault_scenario_done;
 } ras_ctx_t;
 
-static uint32_t ras_mmio_read(detbus_sim_t *sim, uint64_t off, void *arg) {
+static uint32_t ras_mmio_read(causim_sim_t *sim, uint64_t off, void *arg) {
     (void)sim;
     ras_ctx_t *ctx = (ras_ctx_t *)arg;
     switch (off) {
@@ -75,9 +75,9 @@ static uint32_t ras_mmio_read(detbus_sim_t *sim, uint64_t off, void *arg) {
     }
 }
 
-static void ras_mmio_write(detbus_sim_t *sim, uint64_t off, uint32_t val, void *arg) {
+static void ras_mmio_write(causim_sim_t *sim, uint64_t off, uint32_t val, void *arg) {
     ras_ctx_t *ctx = (ras_ctx_t *)arg;
-    detbus_checker_t *chk = detbus_sim_checker(sim);
+    causim_checker_t *chk = causim_sim_checker(sim);
 
     switch (off) {
         case RAS_REG_ERR_HEAD:
@@ -87,25 +87,25 @@ static void ras_mmio_write(detbus_sim_t *sim, uint64_t off, uint32_t val, void *
             ctx->irq_status &= ~val;
             break;
         case RAS_REG_CMD_RESET:
-            if (detbus_checker_fsm_state(chk, ctx->ras_fsm_id) == RAS_FSM_CONTAINING &&
+            if (causim_checker_fsm_state(chk, ctx->ras_fsm_id) == RAS_FSM_CONTAINING &&
                 ctx->mode == RAS_MODE_BUG3_CASCADE_RESET_FSM) {
                 /* Uncoordinated reset while RAS_FW is still containing triggers FSM violation! */
-                (void)detbus_checker_fsm_transition(chk, ctx->ras_fsm_id, RAS_FSM_RESETTING);
+                (void)causim_checker_fsm_transition(chk, ctx->ras_fsm_id, RAS_FSM_RESETTING);
                 return;
             }
             ctx->pending_host_reset = true;
-            detbus_sim_signal_event(sim, &ctx->fw_ev);
+            causim_sim_signal_event(sim, &ctx->fw_ev);
             break;
         default:
             break;
     }
 }
 
-static bool fw_push_err_record(detbus_sim_t *sim, ras_ctx_t *ctx,
-                               ras_err_sev_t sev, detbus_agent_id_t src,
+static bool fw_push_err_record(causim_sim_t *sim, ras_ctx_t *ctx,
+                               ras_err_sev_t sev, causim_agent_id_t src,
                                uint64_t flow_id, uint32_t count) {
-    detbus_vbus_t *bus = detbus_sim_vbus(sim);
-    detbus_trace_t *tr = detbus_sim_trace(sim);
+    causim_vbus_t *bus = causim_sim_vbus(sim);
+    causim_trace_t *tr = causim_sim_trace(sim);
 
     uint32_t used = ctx->err_tail - ctx->err_head;
     /* Clean firmware reserves the last slot exclusively for fatal UE/AER so CE storms
@@ -118,7 +118,7 @@ static bool fw_push_err_record(detbus_sim_t *sim, ras_ctx_t *ctx,
     if (used >= limit) {
         if (sev == RAS_SEV_UE_POISON) {
             ctx->ue_dropped_by_fw++;
-            detbus_trace_counter(tr, ctx->ag_ras_fw, "ue_dropped", ctx->ue_dropped_by_fw);
+            causim_trace_counter(tr, ctx->ag_ras_fw, "ue_dropped", ctx->ue_dropped_by_fw);
         }
         return false;
     }
@@ -135,25 +135,25 @@ static bool fw_push_err_record(detbus_sim_t *sim, ras_ctx_t *ctx,
     rec.flow_id = flow_id;
     rec.count = count;
 
-    detbus_vbus_shm_write(bus, ctx->ag_ras_fw, addr, &rec, sizeof(rec));
-    detbus_vbus_wmb(bus, ctx->ag_ras_fw);
-    detbus_vbus_dma_flush(bus, ctx->ag_ras_fw, addr, sizeof(rec));
+    causim_vbus_shm_write(bus, ctx->ag_ras_fw, addr, &rec, sizeof(rec));
+    causim_vbus_wmb(bus, ctx->ag_ras_fw);
+    causim_vbus_dma_flush(bus, ctx->ag_ras_fw, addr, sizeof(rec));
 
     ctx->err_tail++;
-    detbus_trace_counter(tr, ctx->ag_ras_fw, "err_ring_depth", ctx->err_tail - ctx->err_head);
+    causim_trace_counter(tr, ctx->ag_ras_fw, "err_ring_depth", ctx->err_tail - ctx->err_head);
     ctx->irq_status |= 0x1U;
-    detbus_virq_raise(detbus_sim_virq(sim), RAS_IRQ_VEC);
+    causim_virq_raise(causim_sim_virq(sim), RAS_IRQ_VEC);
     return true;
 }
 
-static void ras_fw_fiber(detbus_sim_t *sim, void *arg) {
+static void ras_fw_fiber(causim_sim_t *sim, void *arg) {
     ras_ctx_t *ctx = (ras_ctx_t *)arg;
-    detbus_trace_t *tr = detbus_sim_trace(sim);
-    detbus_checker_t *chk = detbus_sim_checker(sim);
+    causim_trace_t *tr = causim_sim_trace(sim);
+    causim_checker_t *chk = causim_sim_checker(sim);
 
     for (;;) {
         if (!ctx->pending_ce && !ctx->pending_ue && !ctx->pending_aer && !ctx->pending_host_reset) {
-            (void)detbus_sim_wait_event(sim, &ctx->fw_ev, 0U);
+            (void)causim_sim_wait_event(sim, &ctx->fw_ev, 0U);
             continue;
         }
 
@@ -176,151 +176,151 @@ static void ras_fw_fiber(detbus_sim_t *sim, void *arg) {
 
         if (ctx->pending_ue) {
             uint64_t fid = ctx->pending_ue_flow;
-            detbus_agent_id_t src = ctx->pending_ue_src;
+            causim_agent_id_t src = ctx->pending_ue_src;
             ctx->pending_ue = false;
 
-            if (detbus_checker_fsm_state(chk, ctx->ras_fsm_id) == RAS_FSM_NORMAL) {
-                (void)detbus_checker_fsm_transition(chk, ctx->ras_fsm_id, RAS_FSM_CONTAINING);
+            if (causim_checker_fsm_state(chk, ctx->ras_fsm_id) == RAS_FSM_NORMAL) {
+                (void)causim_checker_fsm_transition(chk, ctx->ras_fsm_id, RAS_FSM_CONTAINING);
             }
 
-            detbus_trace_flow_step(tr, fid, ctx->ag_ras_fw, "ras_fw_contain_ue");
-            detbus_sim_set_agent_health(sim, ctx->ag_dma0, DETBUS_HEALTH_ISOLATED, fid, "domain_isolate");
-            detbus_sim_set_agent_health(sim, ctx->ag_npu0, DETBUS_HEALTH_ISOLATED, fid, "domain_isolate");
+            causim_trace_flow_step(tr, fid, ctx->ag_ras_fw, "ras_fw_contain_ue");
+            causim_sim_set_agent_health(sim, ctx->ag_dma0, CAUSIM_HEALTH_ISOLATED, fid, "domain_isolate");
+            causim_sim_set_agent_health(sim, ctx->ag_npu0, CAUSIM_HEALTH_ISOLATED, fid, "domain_isolate");
 
             if (ctx->mode == RAS_MODE_BUG4_CONTAINMENT_BREACH) {
                 /* BUG4: Collateral kill of healthy compute1 domain! */
-                detbus_sim_set_agent_health(sim, ctx->ag_npu1, DETBUS_HEALTH_ISOLATED, fid, "collateral_kill");
+                causim_sim_set_agent_health(sim, ctx->ag_npu1, CAUSIM_HEALTH_ISOLATED, fid, "collateral_kill");
             }
 
             /* Small containment delay creates realistic concurrency window for BUG3. */
-            detbus_sim_sleep_ns(sim, 80U);
+            causim_sim_sleep_ns(sim, 80U);
 
             (void)fw_push_err_record(sim, ctx, RAS_SEV_UE_POISON, src, fid, 1U);
-            if (detbus_checker_fsm_state(chk, ctx->ras_fsm_id) == RAS_FSM_CONTAINING) {
-                (void)detbus_checker_fsm_transition(chk, ctx->ras_fsm_id, RAS_FSM_NORMAL);
+            if (causim_checker_fsm_state(chk, ctx->ras_fsm_id) == RAS_FSM_CONTAINING) {
+                (void)causim_checker_fsm_transition(chk, ctx->ras_fsm_id, RAS_FSM_NORMAL);
             }
         }
 
         if (ctx->pending_aer) {
             uint64_t fid = ctx->pending_aer_flow;
             ctx->pending_aer = false;
-            detbus_trace_flow_step(tr, fid, ctx->ag_ras_fw, "ras_fw_log_aer");
+            causim_trace_flow_step(tr, fid, ctx->ag_ras_fw, "ras_fw_log_aer");
             (void)fw_push_err_record(sim, ctx, RAS_SEV_PCI_AER, ctx->ag_pcie, fid, 1U);
         }
 
         if (ctx->pending_host_reset) {
             ctx->pending_host_reset = false;
-            (void)detbus_checker_fsm_transition(chk, ctx->ras_fsm_id, RAS_FSM_RESETTING);
-            detbus_sim_set_agent_health(sim, ctx->ag_hbm0, DETBUS_HEALTH_RESETTING, 0U, "domain_reset");
-            detbus_sim_set_agent_health(sim, ctx->ag_dma0, DETBUS_HEALTH_RESETTING, 0U, "domain_reset");
-            detbus_sim_set_agent_health(sim, ctx->ag_npu0, DETBUS_HEALTH_RESETTING, 0U, "domain_reset");
-            detbus_sim_sleep_ns(sim, 120U);
-            detbus_sim_set_agent_health(sim, ctx->ag_hbm0, DETBUS_HEALTH_HEALTHY, 0U, "recovered");
-            detbus_sim_set_agent_health(sim, ctx->ag_dma0, DETBUS_HEALTH_HEALTHY, 0U, "recovered");
-            detbus_sim_set_agent_health(sim, ctx->ag_npu0, DETBUS_HEALTH_HEALTHY, 0U, "recovered");
-            (void)detbus_checker_fsm_transition(chk, ctx->ras_fsm_id, RAS_FSM_NORMAL);
-            detbus_sim_mark_progress(sim);
+            (void)causim_checker_fsm_transition(chk, ctx->ras_fsm_id, RAS_FSM_RESETTING);
+            causim_sim_set_agent_health(sim, ctx->ag_hbm0, CAUSIM_HEALTH_RESETTING, 0U, "domain_reset");
+            causim_sim_set_agent_health(sim, ctx->ag_dma0, CAUSIM_HEALTH_RESETTING, 0U, "domain_reset");
+            causim_sim_set_agent_health(sim, ctx->ag_npu0, CAUSIM_HEALTH_RESETTING, 0U, "domain_reset");
+            causim_sim_sleep_ns(sim, 120U);
+            causim_sim_set_agent_health(sim, ctx->ag_hbm0, CAUSIM_HEALTH_HEALTHY, 0U, "recovered");
+            causim_sim_set_agent_health(sim, ctx->ag_dma0, CAUSIM_HEALTH_HEALTHY, 0U, "recovered");
+            causim_sim_set_agent_health(sim, ctx->ag_npu0, CAUSIM_HEALTH_HEALTHY, 0U, "recovered");
+            (void)causim_checker_fsm_transition(chk, ctx->ras_fsm_id, RAS_FSM_NORMAL);
+            causim_sim_mark_progress(sim);
         }
     }
 }
 
-static void hbm0_fault_injector_fiber(detbus_sim_t *sim, void *arg) {
+static void hbm0_fault_injector_fiber(causim_sim_t *sim, void *arg) {
     ras_ctx_t *ctx = (ras_ctx_t *)arg;
-    detbus_trace_t *tr = detbus_sim_trace(sim);
+    causim_trace_t *tr = causim_sim_trace(sim);
 
     /* Phase 1: Inject ECC CE burst on HBM0 */
-    detbus_sim_sleep_ns(sim, 40U + detbus_prng_range(detbus_sim_prng(sim), 40U));
+    causim_sim_sleep_ns(sim, 40U + causim_prng_range(causim_sim_prng(sim), 40U));
     uint32_t ce_burst = (ctx->mode == RAS_MODE_BUG2_CE_STORM_DROP_UE) ? 12U : 4U;
     ctx->ce_total += ce_burst;
-    detbus_sim_set_agent_health(sim, ctx->ag_hbm0, DETBUS_HEALTH_DEGRADED_CE, 0U, "ecc_ce_burst");
-    detbus_trace_counter(tr, ctx->ag_hbm0, "hbm0_ce_total", ctx->ce_total);
+    causim_sim_set_agent_health(sim, ctx->ag_hbm0, CAUSIM_HEALTH_DEGRADED_CE, 0U, "ecc_ce_burst");
+    causim_trace_counter(tr, ctx->ag_hbm0, "hbm0_ce_total", ctx->ce_total);
     ctx->pending_ce = true;
     ctx->pending_ce_burst += ce_burst;
-    detbus_sim_signal_event(sim, &ctx->fw_ev);
+    causim_sim_signal_event(sim, &ctx->fw_ev);
 
     if (ctx->mode == RAS_MODE_BUG2_CE_STORM_DROP_UE) {
         /* Immediately follow CE storm with fatal UE before host drains the ring! */
-        detbus_sim_sleep_ns(sim, 15U);
-        uint64_t fid = detbus_trace_next_flow_id(tr);
+        causim_sim_sleep_ns(sim, 15U);
+        uint64_t fid = causim_trace_next_flow_id(tr);
         ctx->ue_injected++;
-        detbus_trace_flow_start(tr, fid, ctx->ag_hbm0, "hbm0_ecc_ue_after_storm");
-        detbus_sim_set_agent_health(sim, ctx->ag_hbm0, DETBUS_HEALTH_FAULT_UE, fid, "ecc_ue_fatal");
+        causim_trace_flow_start(tr, fid, ctx->ag_hbm0, "hbm0_ecc_ue_after_storm");
+        causim_sim_set_agent_health(sim, ctx->ag_hbm0, CAUSIM_HEALTH_FAULT_UE, fid, "ecc_ue_fatal");
         ctx->pending_ue = true;
         ctx->pending_ue_flow = fid;
         ctx->pending_ue_src = ctx->ag_hbm0;
-        detbus_sim_signal_event(sim, &ctx->fw_ev);
+        causim_sim_signal_event(sim, &ctx->fw_ev);
     }
 
     if (ctx->mode == RAS_MODE_BUG3_CASCADE_RESET_FSM) {
         /* Inject concurrent PCIe AER while HBM0 UE containment is running. */
-        detbus_sim_sleep_ns(sim, 60U);
-        uint64_t aer_fid = detbus_trace_next_flow_id(tr);
-        detbus_trace_flow_start(tr, aer_fid, ctx->ag_pcie, "pcie_aer_cascade");
-        detbus_sim_set_agent_health(sim, ctx->ag_pcie, DETBUS_HEALTH_DEGRADED_CE, aer_fid, "pcie_aer");
+        causim_sim_sleep_ns(sim, 60U);
+        uint64_t aer_fid = causim_trace_next_flow_id(tr);
+        causim_trace_flow_start(tr, aer_fid, ctx->ag_pcie, "pcie_aer_cascade");
+        causim_sim_set_agent_health(sim, ctx->ag_pcie, CAUSIM_HEALTH_DEGRADED_CE, aer_fid, "pcie_aer");
         ctx->pending_aer = true;
         ctx->pending_aer_flow = aer_fid;
-        detbus_sim_signal_event(sim, &ctx->fw_ev);
+        causim_sim_signal_event(sim, &ctx->fw_ev);
     }
 
     ctx->fault_scenario_done = true;
 }
 
-static void dma_eng0_fiber(detbus_sim_t *sim, void *arg) {
+static void dma_eng0_fiber(causim_sim_t *sim, void *arg) {
     ras_ctx_t *ctx = (ras_ctx_t *)arg;
-    detbus_trace_t *tr = detbus_sim_trace(sim);
+    causim_trace_t *tr = causim_sim_trace(sim);
 
     for (;;) {
         if (!ctx->job_at_dma) {
-            (void)detbus_sim_wait_event(sim, &ctx->dma_ev, 0U);
+            (void)causim_sim_wait_event(sim, &ctx->dma_ev, 0U);
             continue;
         }
         ctx->job_at_dma = false;
 
         /* Job #2 hits a poisoned HBM0 cacheline (ECC UE)! */
         if (ctx->active_job.job_id == 2U) {
-            uint64_t fid = detbus_trace_next_flow_id(tr);
+            uint64_t fid = causim_trace_next_flow_id(tr);
             ctx->active_job.poisoned = true;
             ctx->active_job.poison_flow_id = fid;
             ctx->ue_injected++;
 
-            detbus_trace_flow_start(tr, fid, ctx->ag_hbm0, "hbm0_ecc_ue_poison");
-            detbus_sim_set_agent_health(sim, ctx->ag_hbm0, DETBUS_HEALTH_FAULT_UE, fid, "ecc_ue_poison");
-            detbus_trace_counter(tr, ctx->ag_hbm0, "hbm0_ue_total", ctx->ue_injected);
+            causim_trace_flow_start(tr, fid, ctx->ag_hbm0, "hbm0_ecc_ue_poison");
+            causim_sim_set_agent_health(sim, ctx->ag_hbm0, CAUSIM_HEALTH_FAULT_UE, fid, "ecc_ue_poison");
+            causim_trace_counter(tr, ctx->ag_hbm0, "hbm0_ue_total", ctx->ue_injected);
 
-            detbus_sim_sleep_ns(sim, 25U);
-            detbus_trace_flow_step(tr, fid, ctx->ag_dma0, "dma0_rx_poison");
-            detbus_sim_set_agent_health(sim, ctx->ag_dma0, DETBUS_HEALTH_FAULT_UE, fid, "dma_poison");
+            causim_sim_sleep_ns(sim, 25U);
+            causim_trace_flow_step(tr, fid, ctx->ag_dma0, "dma0_rx_poison");
+            causim_sim_set_agent_health(sim, ctx->ag_dma0, CAUSIM_HEALTH_FAULT_UE, fid, "dma_poison");
 
             /* Notify RAS_FW about HBM0 UE */
             ctx->pending_ue = true;
             ctx->pending_ue_flow = fid;
             ctx->pending_ue_src = ctx->ag_hbm0;
-            detbus_sim_signal_event(sim, &ctx->fw_ev);
+            causim_sim_signal_event(sim, &ctx->fw_ev);
         } else {
-            detbus_sim_sleep_ns(sim, 20U);
+            causim_sim_sleep_ns(sim, 20U);
         }
 
         ctx->job_at_npu0 = true;
-        detbus_sim_signal_event(sim, &ctx->npu0_ev);
+        causim_sim_signal_event(sim, &ctx->npu0_ev);
     }
 }
 
-static void npu_core0_fiber(detbus_sim_t *sim, void *arg) {
+static void npu_core0_fiber(causim_sim_t *sim, void *arg) {
     ras_ctx_t *ctx = (ras_ctx_t *)arg;
-    detbus_trace_t *tr = detbus_sim_trace(sim);
+    causim_trace_t *tr = causim_sim_trace(sim);
 
     for (;;) {
         if (!ctx->job_at_npu0) {
-            (void)detbus_sim_wait_event(sim, &ctx->npu0_ev, 0U);
+            (void)causim_sim_wait_event(sim, &ctx->npu0_ev, 0U);
             continue;
         }
         ctx->job_at_npu0 = false;
-        detbus_sim_sleep_ns(sim, 30U);
+        causim_sim_sleep_ns(sim, 30U);
 
         if (ctx->active_job.poisoned) {
             uint64_t fid = ctx->active_job.poison_flow_id;
-            detbus_trace_flow_step(tr, fid, ctx->ag_npu0, "npu0_consume_poison");
-            detbus_sim_set_agent_health(sim, ctx->ag_npu0, DETBUS_HEALTH_FAULT_UE, fid, "npu0_poison");
+            causim_trace_flow_step(tr, fid, ctx->ag_npu0, "npu0_consume_poison");
+            causim_sim_set_agent_health(sim, ctx->ag_npu0, CAUSIM_HEALTH_FAULT_UE, fid, "npu0_poison");
 
             if (ctx->mode == RAS_MODE_BUG1_POISON_SDC) {
                 /* BUG1: Fails to abort poisoned job, returning bogus SUCCESS to Host! */
@@ -339,58 +339,58 @@ static void npu_core0_fiber(detbus_sim_t *sim, void *arg) {
             ctx->core0_completed++;
         }
 
-        detbus_sim_signal_event(sim, &ctx->job_done_ev);
+        causim_sim_signal_event(sim, &ctx->job_done_ev);
     }
 }
 
-static void npu_core1_healthy_fiber(detbus_sim_t *sim, void *arg) {
+static void npu_core1_healthy_fiber(causim_sim_t *sim, void *arg) {
     ras_ctx_t *ctx = (ras_ctx_t *)arg;
-    detbus_trace_t *tr = detbus_sim_trace(sim);
+    causim_trace_t *tr = causim_sim_trace(sim);
 
     /* Healthy compute1 domain must keep making progress regardless of compute0 UE! */
     while (ctx->core1_completed < ctx->core1_target) {
-        detbus_sim_sleep_ns(sim, 45U + detbus_prng_range(detbus_sim_prng(sim), 30U));
-        if (detbus_sim_get_agent_health(sim, ctx->ag_npu1) == DETBUS_HEALTH_ISOLATED) {
-            detbus_sim_fail(sim, DETBUS_ERR_INVARIANT,
+        causim_sim_sleep_ns(sim, 45U + causim_prng_range(causim_sim_prng(sim), 30U));
+        if (causim_sim_get_agent_health(sim, ctx->ag_npu1) == CAUSIM_HEALTH_ISOLATED) {
+            causim_sim_fail(sim, CAUSIM_ERR_INVARIANT,
                             "Containment breach: healthy NPU_CORE1 (compute1) was isolated "
                             "by a compute0 fault");
             return;
         }
         ctx->core1_completed++;
-        detbus_trace_counter(tr, ctx->ag_npu1, "core1_jobs_ok", ctx->core1_completed);
-        detbus_sim_mark_progress(sim);
+        causim_trace_counter(tr, ctx->ag_npu1, "core1_jobs_ok", ctx->core1_completed);
+        causim_sim_mark_progress(sim);
     }
 }
 
-static void host_ras_isr(detbus_sim_t *sim, uint32_t vec, void *arg) {
+static void host_ras_isr(causim_sim_t *sim, uint32_t vec, void *arg) {
     (void)vec;
     ras_ctx_t *ctx = (ras_ctx_t *)arg;
-    detbus_vbus_t *bus = detbus_sim_vbus(sim);
-    uint32_t st = detbus_vbus_mmio_read32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_IRQ_STATUS);
+    causim_vbus_t *bus = causim_sim_vbus(sim);
+    uint32_t st = causim_vbus_mmio_read32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_IRQ_STATUS);
     if (st & 0x1U) {
-        detbus_vbus_mmio_write32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_IRQ_ACK, st);
+        causim_vbus_mmio_write32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_IRQ_ACK, st);
     }
-    detbus_sim_signal_event(sim, &ctx->host_irq_ev);
+    causim_sim_signal_event(sim, &ctx->host_irq_ev);
 }
 
-static void host_drain_err_ring(detbus_sim_t *sim, ras_ctx_t *ctx) {
-    detbus_vbus_t *bus = detbus_sim_vbus(sim);
-    detbus_trace_t *tr = detbus_sim_trace(sim);
+static void host_drain_err_ring(causim_sim_t *sim, ras_ctx_t *ctx) {
+    causim_vbus_t *bus = causim_sim_vbus(sim);
+    causim_trace_t *tr = causim_sim_trace(sim);
 
-    uint32_t tail = detbus_vbus_mmio_read32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_ERR_TAIL);
-    uint32_t head = detbus_vbus_mmio_read32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_ERR_HEAD);
+    uint32_t tail = causim_vbus_mmio_read32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_ERR_TAIL);
+    uint32_t head = causim_vbus_mmio_read32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_ERR_HEAD);
 
     while (head != tail) {
         uint32_t slot = head & RAS_ERR_RING_MASK;
         uint64_t addr = RAS_ERR_RING_BASE + (uint64_t)slot * RAS_ERR_SLOT_STRIDE;
 
-        detbus_vbus_dma_inv(bus, ctx->ag_host, addr, sizeof(ras_err_record_t));
+        causim_vbus_dma_inv(bus, ctx->ag_host, addr, sizeof(ras_err_record_t));
         ras_err_record_t rec;
         memset(&rec, 0, sizeof(rec));
-        detbus_vbus_shm_read(bus, ctx->ag_host, addr, &rec, sizeof(rec));
+        causim_vbus_shm_read(bus, ctx->ag_host, addr, &rec, sizeof(rec));
 
         if (rec.magic != RAS_ERR_MAGIC) {
-            detbus_sim_fail(sim, DETBUS_ERR_INVARIANT,
+            causim_sim_fail(sim, CAUSIM_ERR_INVARIANT,
                             "HOST_KMD read invalid Error Record magic=0x%08x at slot=%u",
                             rec.magic, slot);
             return;
@@ -399,80 +399,80 @@ static void host_drain_err_ring(detbus_sim_t *sim, ras_ctx_t *ctx) {
         if (rec.severity == RAS_SEV_UE_POISON) {
             ctx->ue_reported_to_host++;
             if (rec.flow_id != 0U) {
-                detbus_trace_flow_end(tr, rec.flow_id, ctx->ag_host, "host_kmd_ue_contained");
+                causim_trace_flow_end(tr, rec.flow_id, ctx->ag_host, "host_kmd_ue_contained");
             }
             /* Trigger coordinated domain reset once containment finished. */
-            detbus_vbus_mmio_write32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_CMD_RESET, 1U);
+            causim_vbus_mmio_write32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_CMD_RESET, 1U);
         } else if (rec.severity == RAS_SEV_PCI_AER && rec.flow_id != 0U) {
-            detbus_trace_flow_end(tr, rec.flow_id, ctx->ag_host, "host_kmd_aer_handled");
+            causim_trace_flow_end(tr, rec.flow_id, ctx->ag_host, "host_kmd_aer_handled");
         }
 
         head++;
-        detbus_vbus_mmio_write32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_ERR_HEAD, head);
-        detbus_sim_mark_progress(sim);
+        causim_vbus_mmio_write32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_ERR_HEAD, head);
+        causim_sim_mark_progress(sim);
     }
 }
 
-static void host_rogue_cascade_reset_fiber(detbus_sim_t *sim, void *arg) {
+static void host_rogue_cascade_reset_fiber(causim_sim_t *sim, void *arg) {
     ras_ctx_t *ctx = (ras_ctx_t *)arg;
-    detbus_vbus_t *bus = detbus_sim_vbus(sim);
+    causim_vbus_t *bus = causim_sim_vbus(sim);
 
     /* Wait until RAS_FW enters CONTAINING, then fire an uncoordinated host reset! */
     for (uint32_t tries = 0; tries < 40U; ++tries) {
-        detbus_sim_sleep_ns(sim, 20U);
-        if (detbus_checker_fsm_state(detbus_sim_checker(sim), ctx->ras_fsm_id) == RAS_FSM_CONTAINING) {
-            detbus_vbus_mmio_write32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_CMD_RESET, 1U);
+        causim_sim_sleep_ns(sim, 20U);
+        if (causim_checker_fsm_state(causim_sim_checker(sim), ctx->ras_fsm_id) == RAS_FSM_CONTAINING) {
+            causim_vbus_mmio_write32(bus, ctx->ag_host, RAS_MMIO_BASE + RAS_REG_CMD_RESET, 1U);
             return;
         }
     }
 }
 
-static void host_kmd_fiber(detbus_sim_t *sim, void *arg) {
+static void host_kmd_fiber(causim_sim_t *sim, void *arg) {
     ras_ctx_t *ctx = (ras_ctx_t *)arg;
-    detbus_trace_t *tr = detbus_sim_trace(sim);
+    causim_trace_t *tr = causim_sim_trace(sim);
 
     for (uint32_t j = 1U; j <= 4U; ++j) {
         /* Wait until compute0 domain is healthy before submitting next job. */
-        while (detbus_sim_get_agent_health(sim, ctx->ag_npu0) != DETBUS_HEALTH_HEALTHY) {
+        while (causim_sim_get_agent_health(sim, ctx->ag_npu0) != CAUSIM_HEALTH_HEALTHY) {
             host_drain_err_ring(sim, ctx);
-            (void)detbus_sim_wait_event(sim, &ctx->host_irq_ev, 100U);
+            (void)causim_sim_wait_event(sim, &ctx->host_irq_ev, 100U);
             host_drain_err_ring(sim, ctx);
         }
 
         memset(&ctx->active_job, 0, sizeof(ctx->active_job));
         ctx->active_job.job_id = j;
         ctx->job_at_dma = true;
-        detbus_sim_signal_event(sim, &ctx->dma_ev);
+        causim_sim_signal_event(sim, &ctx->dma_ev);
 
         while (!ctx->active_job.done) {
-            (void)detbus_sim_wait_event(sim, &ctx->job_done_ev, 100U);
+            (void)causim_sim_wait_event(sim, &ctx->job_done_ev, 100U);
             host_drain_err_ring(sim, ctx);
         }
 
         if (ctx->active_job.poisoned && !ctx->active_job.aborted) {
             /* Poison escaped all the way to Host as a "successful" job -> SDC! */
-            detbus_trace_flow_end(tr, ctx->active_job.poison_flow_id,
+            causim_trace_flow_end(tr, ctx->active_job.poison_flow_id,
                                   ctx->ag_host, "host_kmd_sdc_escape");
             ctx->sdc_detected = true;
-            detbus_sim_fail(sim, DETBUS_ERR_INVARIANT,
+            causim_sim_fail(sim, CAUSIM_ERR_INVARIANT,
                             "Silent Data Corruption (SDC): poisoned job #%u completed as SUCCESS",
                             j);
             return;
         }
 
-        detbus_sim_mark_progress(sim);
+        causim_sim_mark_progress(sim);
         host_drain_err_ring(sim, ctx);
     }
 
     /* Final drain window to catch any pending error records */
     for (uint32_t k = 0; k < 5U; ++k) {
-        detbus_sim_sleep_ns(sim, 60U);
+        causim_sim_sleep_ns(sim, 60U);
         host_drain_err_ring(sim, ctx);
     }
     ctx->core0_done = true;
 }
 
-static bool ras_invariants(detbus_sim_t *sim, void *arg, char *err_buf, size_t err_sz) {
+static bool ras_invariants(causim_sim_t *sim, void *arg, char *err_buf, size_t err_sz) {
     (void)sim;
     const ras_ctx_t *ctx = (const ras_ctx_t *)arg;
 
@@ -504,71 +504,71 @@ const char *ras_bug_mode_name(ras_bug_mode_t mode) {
     }
 }
 
-detbus_run_result_t ras_zoo_run(uint64_t seed, ras_bug_mode_t mode,
+causim_run_result_t ras_zoo_run(uint64_t seed, ras_bug_mode_t mode,
                                 const char *perfetto_json_path) {
-    detbus_config_t cfg = detbus_config_default();
+    causim_config_t cfg = causim_config_default();
     cfg.max_steps = 30000U;
     cfg.livelock_step_limit = 4000U;
     cfg.enable_trace = (perfetto_json_path != NULL);
 
-    detbus_sim_t *sim = detbus_sim_create(seed, &cfg);
+    causim_sim_t *sim = causim_sim_create(seed, &cfg);
     ras_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.mode = mode;
     ctx.core1_target = 6U;
 
     /* Dynamically register 7 realistic SoC IP modules & their fault domains! */
-    ctx.ag_host   = (detbus_agent_id_t)detbus_sim_register_agent(sim, "HOST_KMD",  "host");
-    ctx.ag_pcie   = (detbus_agent_id_t)detbus_sim_register_agent(sim, "PCIE_EP",   "io");
-    ctx.ag_ras_fw = (detbus_agent_id_t)detbus_sim_register_agent(sim, "RAS_FW",    "mgmt");
-    ctx.ag_hbm0   = (detbus_agent_id_t)detbus_sim_register_agent(sim, "HBM0",      "mem0");
-    ctx.ag_dma0   = (detbus_agent_id_t)detbus_sim_register_agent(sim, "DMA_ENG0",  "compute0");
-    ctx.ag_npu0   = (detbus_agent_id_t)detbus_sim_register_agent(sim, "NPU_CORE0", "compute0");
-    ctx.ag_npu1   = (detbus_agent_id_t)detbus_sim_register_agent(sim, "NPU_CORE1", "compute1");
+    ctx.ag_host   = (causim_agent_id_t)causim_sim_register_agent(sim, "HOST_KMD",  "host");
+    ctx.ag_pcie   = (causim_agent_id_t)causim_sim_register_agent(sim, "PCIE_EP",   "io");
+    ctx.ag_ras_fw = (causim_agent_id_t)causim_sim_register_agent(sim, "RAS_FW",    "mgmt");
+    ctx.ag_hbm0   = (causim_agent_id_t)causim_sim_register_agent(sim, "HBM0",      "mem0");
+    ctx.ag_dma0   = (causim_agent_id_t)causim_sim_register_agent(sim, "DMA_ENG0",  "compute0");
+    ctx.ag_npu0   = (causim_agent_id_t)causim_sim_register_agent(sim, "NPU_CORE0", "compute0");
+    ctx.ag_npu1   = (causim_agent_id_t)causim_sim_register_agent(sim, "NPU_CORE1", "compute1");
 
-    static const detbus_fsm_edge_t ras_edges[] = {
+    static const causim_fsm_edge_t ras_edges[] = {
         { RAS_FSM_NORMAL,     RAS_FSM_CONTAINING },
         { RAS_FSM_CONTAINING, RAS_FSM_NORMAL     },
         { RAS_FSM_NORMAL,     RAS_FSM_RESETTING  },
         { RAS_FSM_RESETTING,  RAS_FSM_NORMAL     }
     };
-    ctx.ras_fsm_id = detbus_checker_register_fsm(
-        detbus_sim_checker(sim), "ras_recovery_fsm", RAS_FSM_NORMAL,
+    ctx.ras_fsm_id = causim_checker_register_fsm(
+        causim_sim_checker(sim), "ras_recovery_fsm", RAS_FSM_NORMAL,
         ras_edges, sizeof(ras_edges) / sizeof(ras_edges[0]));
 
-    detbus_vbus_t *bus = detbus_sim_vbus(sim);
-    (void)detbus_vbus_register_mmio(bus, "RAS_BAR0", RAS_MMIO_BASE, RAS_MMIO_SIZE,
+    causim_vbus_t *bus = causim_sim_vbus(sim);
+    (void)causim_vbus_register_mmio(bus, "RAS_BAR0", RAS_MMIO_BASE, RAS_MMIO_SIZE,
                                     ras_mmio_read, ras_mmio_write, &ctx);
-    (void)detbus_vbus_register_shm(bus, "ERR_RING", RAS_ERR_RING_BASE,
+    (void)causim_vbus_register_shm(bus, "ERR_RING", RAS_ERR_RING_BASE,
                                    RAS_ERR_RING_SLOTS * RAS_ERR_SLOT_STRIDE, false);
 
-    detbus_event_init(&ctx.fw_ev);
-    detbus_event_init(&ctx.host_irq_ev);
-    detbus_event_init(&ctx.dma_ev);
-    detbus_event_init(&ctx.npu0_ev);
-    detbus_event_init(&ctx.job_done_ev);
+    causim_event_init(&ctx.fw_ev);
+    causim_event_init(&ctx.host_irq_ev);
+    causim_event_init(&ctx.dma_ev);
+    causim_event_init(&ctx.npu0_ev);
+    causim_event_init(&ctx.job_done_ev);
 
-    (void)detbus_virq_register(detbus_sim_virq(sim), RAS_IRQ_VEC, host_ras_isr, &ctx);
-    (void)detbus_checker_add_invariant(detbus_sim_checker(sim), "ras_safety", ras_invariants, &ctx);
+    (void)causim_virq_register(causim_sim_virq(sim), RAS_IRQ_VEC, host_ras_isr, &ctx);
+    (void)causim_checker_add_invariant(causim_sim_checker(sim), "ras_safety", ras_invariants, &ctx);
 
-    (void)detbus_sim_spawn_daemon(sim, "ras_fw",   ctx.ag_ras_fw, ras_fw_fiber,    &ctx, 0U);
-    (void)detbus_sim_spawn_daemon(sim, "dma_eng0", ctx.ag_dma0,   dma_eng0_fiber,  &ctx, 0U);
-    (void)detbus_sim_spawn_daemon(sim, "npu_core0",ctx.ag_npu0,   npu_core0_fiber, &ctx, 0U);
+    (void)causim_sim_spawn_daemon(sim, "ras_fw",   ctx.ag_ras_fw, ras_fw_fiber,    &ctx, 0U);
+    (void)causim_sim_spawn_daemon(sim, "dma_eng0", ctx.ag_dma0,   dma_eng0_fiber,  &ctx, 0U);
+    (void)causim_sim_spawn_daemon(sim, "npu_core0",ctx.ag_npu0,   npu_core0_fiber, &ctx, 0U);
 
-    (void)detbus_sim_spawn(sim, "hbm0_faults", ctx.ag_hbm0, hbm0_fault_injector_fiber, &ctx, 0U);
-    (void)detbus_sim_spawn(sim, "npu_core1",   ctx.ag_npu1, npu_core1_healthy_fiber,   &ctx, 0U);
-    (void)detbus_sim_spawn(sim, "host_kmd",    ctx.ag_host, host_kmd_fiber,            &ctx, 0U);
+    (void)causim_sim_spawn(sim, "hbm0_faults", ctx.ag_hbm0, hbm0_fault_injector_fiber, &ctx, 0U);
+    (void)causim_sim_spawn(sim, "npu_core1",   ctx.ag_npu1, npu_core1_healthy_fiber,   &ctx, 0U);
+    (void)causim_sim_spawn(sim, "host_kmd",    ctx.ag_host, host_kmd_fiber,            &ctx, 0U);
 
     if (mode == RAS_MODE_BUG3_CASCADE_RESET_FSM) {
-        (void)detbus_sim_spawn(sim, "cascade_reset", ctx.ag_host,
+        (void)causim_sim_spawn(sim, "cascade_reset", ctx.ag_host,
                                host_rogue_cascade_reset_fiber, &ctx, 0U);
     }
 
-    detbus_run_result_t res = detbus_sim_run(sim);
+    causim_run_result_t res = causim_sim_run(sim);
     if (perfetto_json_path != NULL) {
-        (void)detbus_trace_export_perfetto(detbus_sim_trace(sim), perfetto_json_path);
+        (void)causim_trace_export_perfetto(causim_sim_trace(sim), perfetto_json_path);
     }
 
-    detbus_sim_destroy(sim);
+    causim_sim_destroy(sim);
     return res;
 }

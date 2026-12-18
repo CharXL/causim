@@ -1,20 +1,20 @@
-menuconfig DETBUS_NSI
-	bool "deterministic-bus (detbus) native_sim HW-model bridge"
+menuconfig CAUSIM_NSI
+	bool "Causim (libcausim) Zephyr native_sim bridge"
 	depends on BOARD_NATIVE_SIM
 	help
-	  Integrates the OS-agnostic libdetbus chaos bus, virtual IRQ fault
+	  Integrates the OS-agnostic libcausim chaos bus, virtual IRQ fault
 	  injector, invariant checker, and Perfetto trace recorder directly
 	  into Zephyr's native_sim discrete-event hardware scheduler
 	  (nsi_hw_scheduler + hw_irq_ctrl) with zero fake OS shims.
 
-if DETBUS_NSI
+if CAUSIM_NSI
 
-config DETBUS_NSI_DEFAULT_SEED
-	int "Default 64-bit deterministic seed (overridable via --detbus-seed)"
+config CAUSIM_NSI_DEFAULT_SEED
+	int "Default 64-bit deterministic seed (overridable via --causim-seed)"
 	default 1
 
-config DETBUS_NSI_ENABLE_TRACE
+config CAUSIM_NSI_ENABLE_TRACE
 	bool "Enable Perfetto trace recording by default"
 	default y
 
-endif # DETBUS_NSI
+endif # CAUSIM_NSI

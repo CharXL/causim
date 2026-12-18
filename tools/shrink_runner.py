@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Process-isolated Delta Debugging (ddmin) action-script shrinker for detbus.
+"""Process-isolated Delta Debugging (ddmin) action-script shrinker for causim.
 
-Takes a failing detbus.report.v1 JSON report (from --report-on-fail) and
+Takes a failing causim.report.v1 JSON report (from --report-on-fail) and
 minimizes its scenario.action_script down to a 1-minimal reproducing sequence
 across any backend:
-  - Zephyr native_sim (--native-sim -> --detbus-seed=N --detbus-script=...)
-  - Standalone detbus binary (--seed N --script ...)
+  - Zephyr native_sim (--native-sim -> --causim-seed=N --causim-script=...)
+  - Standalone causim binary (--seed N --script ...)
   - QEMU Co-Sim / custom wrapper (--cmd-template "{bin} --seed {seed} --script {script}")
 """
 
@@ -46,11 +46,11 @@ def build_cmd(
         return shlex.split(rendered)
 
     if native_sim:
-        cmd = [binary, f"--detbus-seed={seed}", f"--detbus-script={script_csv}"]
+        cmd = [binary, f"--causim-seed={seed}", f"--causim-script={script_csv}"]
         if report_path:
-            cmd.append(f"--detbus-report={report_path}")
+            cmd.append(f"--causim-report={report_path}")
         if trace_path:
-            cmd.append(f"--detbus-trace={trace_path}")
+            cmd.append(f"--causim-trace={trace_path}")
         return cmd
 
     cmd = [binary]
@@ -78,7 +78,7 @@ def trial_fails(
     report_tmp = None
     try:
         if match_reason:
-            fd, report_tmp = tempfile.mkstemp(prefix="detbus_shrink_", suffix=".json")
+            fd, report_tmp = tempfile.mkstemp(prefix="causim_shrink_", suffix=".json")
             os.close(fd)
         cmd = build_cmd(
             binary,
@@ -187,15 +187,15 @@ def ddmin_shrink(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Delta-Debugging (ddmin) action-script shrinker for detbus"
+        description="Delta-Debugging (ddmin) action-script shrinker for causim"
     )
     parser.add_argument("--bin", required=True, help="Target binary path")
-    parser.add_argument("--report", required=True, help="Failing detbus.report.v1 JSON path")
+    parser.add_argument("--report", required=True, help="Failing causim.report.v1 JSON path")
     parser.add_argument("--mode", default="", help="Optional --mode argument")
     parser.add_argument(
         "--native-sim",
         action="store_true",
-        help="Target is a Zephyr native_sim binary (--detbus-seed / --detbus-script)",
+        help="Target is a Zephyr native_sim binary (--causim-seed / --causim-script)",
     )
     parser.add_argument(
         "--cmd-template",
@@ -224,7 +224,7 @@ def main() -> int:
     sc = rep.get("scenario")
     if not sc or "action_script" not in sc:
         print(
-            "[detbus shrink_runner] Error: report does not contain scenario.action_script",
+            "[causim shrink_runner] Error: report does not contain scenario.action_script",
             file=sys.stderr,
         )
         return 2
@@ -245,7 +245,7 @@ def main() -> int:
             max_trials=args.max_trials,
         )
     except RuntimeError as exc:
-        print(f"[detbus shrink_runner] {exc}", file=sys.stderr)
+        print(f"[causim shrink_runner] {exc}", file=sys.stderr)
         return 1
 
     elapsed = time.monotonic() - t0
@@ -257,7 +257,7 @@ def main() -> int:
     )
 
     print(
-        f"[detbus shrink_runner] seed={seed} shrunk {len(initial_script)} -> {len(shrunk)} steps "
+        f"[causim shrink_runner] seed={seed} shrunk {len(initial_script)} -> {len(shrunk)} steps "
         f"({reduction:.1f}% reduction) in {trials} trials ({elapsed:.3f}s)"
     )
     print(f"  script_csv : {format_script_csv(shrunk)}")

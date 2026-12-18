@@ -6,7 +6,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 
-#include "detbus_cosim.h"
+#include "causim_cosim.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -18,8 +18,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define DETBUS_COSIM_FLAG_REPLY 1U
-#define DETBUS_COSIM_FLAG_HAS_FD 2U
+#define CAUSIM_COSIM_FLAG_REPLY 1U
+#define CAUSIM_COSIM_FLAG_HAS_FD 2U
 
 /* ---------- Little-endian wire serialization ---------- */
 
@@ -55,7 +55,7 @@ static uint64_t get_u64_le(const uint8_t *p) {
     return (uint64_t)get_u32_le(p) | ((uint64_t)get_u32_le(p + 4) << 32);
 }
 
-static void encode_hdr(const detbus_cosim_hdr_t *h, uint8_t out[DETBUS_COSIM_HDR_BYTES]) {
+static void encode_hdr(const causim_cosim_hdr_t *h, uint8_t out[CAUSIM_COSIM_HDR_BYTES]) {
     put_u32_le(out + 0,  h->magic);
     put_u16_le(out + 4,  h->version);
     put_u16_le(out + 6,  h->op);
@@ -72,7 +72,7 @@ static void encode_hdr(const detbus_cosim_hdr_t *h, uint8_t out[DETBUS_COSIM_HDR
     put_u32_le(out + 68, h->reserved);
 }
 
-static void decode_hdr(const uint8_t in[DETBUS_COSIM_HDR_BYTES], detbus_cosim_hdr_t *h) {
+static void decode_hdr(const uint8_t in[CAUSIM_COSIM_HDR_BYTES], causim_cosim_hdr_t *h) {
     h->magic       = get_u32_le(in + 0);
     h->version     = get_u16_le(in + 4);
     h->op          = get_u16_le(in + 6);
@@ -98,14 +98,14 @@ static int write_full(int fd, const void *buf, size_t len) {
             if (errno == EINTR) {
                 continue;
             }
-            return DETBUS_ERR_IO;
+            return CAUSIM_ERR_IO;
         }
         if (n == 0) {
-            return DETBUS_ERR_IO;
+            return CAUSIM_ERR_IO;
         }
         off += (size_t)n;
     }
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }
 
 static int read_full(int fd, void *buf, size_t len) {
@@ -117,14 +117,14 @@ static int read_full(int fd, void *buf, size_t len) {
             if (errno == EINTR) {
                 continue;
             }
-            return DETBUS_ERR_IO;
+            return CAUSIM_ERR_IO;
         }
         if (n == 0) {
-            return DETBUS_ERR_IO;
+            return CAUSIM_ERR_IO;
         }
         off += (size_t)n;
     }
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }
 
 static int send_fd_over_unix(int sock_fd, int pass_fd) {
@@ -158,9 +158,9 @@ static int send_fd_over_unix(int sock_fd, int pass_fd) {
             if (errno == EINTR) {
                 continue;
             }
-            return DETBUS_ERR_IO;
+            return CAUSIM_ERR_IO;
         }
-        return (n == 1) ? DETBUS_OK : DETBUS_ERR_IO;
+        return (n == 1) ? CAUSIM_OK : CAUSIM_ERR_IO;
     }
 }
 
@@ -189,10 +189,10 @@ static int recv_fd_over_unix(int sock_fd, int *out_fd) {
             if (errno == EINTR) {
                 continue;
             }
-            return DETBUS_ERR_IO;
+            return CAUSIM_ERR_IO;
         }
         if (n != 1) {
-            return DETBUS_ERR_IO;
+            return CAUSIM_ERR_IO;
         }
         break;
     }
@@ -200,41 +200,41 @@ static int recv_fd_over_unix(int sock_fd, int *out_fd) {
     struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
     if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
         cmsg->cmsg_len < CMSG_LEN(sizeof(int))) {
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
     int fd = -1;
     memcpy(&fd, CMSG_DATA(cmsg), sizeof(int));
     if (fd < 0) {
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
     *out_fd = fd;
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }
 
 /* ---------- Zero-Copy mmap Shared-Memory Arena ---------- */
 
-int detbus_cosim_shm_create(detbus_cosim_shm_t *shm, uint64_t base_addr, size_t size) {
+int causim_cosim_shm_create(causim_cosim_shm_t *shm, uint64_t base_addr, size_t size) {
     if (!shm || size == 0U) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     memset(shm, 0, sizeof(*shm));
     shm->fd = -1;
 
-    char tmpl[] = "/tmp/detbus_cosim_shm_XXXXXX";
+    char tmpl[] = "/tmp/causim_cosim_shm_XXXXXX";
     int fd = mkstemp(tmpl);
     if (fd < 0) {
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
     (void)unlink(tmpl);
 
     if (ftruncate(fd, (off_t)size) != 0) {
         close(fd);
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
     void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (ptr == MAP_FAILED) {
         close(fd);
-        return DETBUS_ERR_NO_MEM;
+        return CAUSIM_ERR_NO_MEM;
     }
     memset(ptr, 0, size);
     shm->fd = fd;
@@ -242,31 +242,31 @@ int detbus_cosim_shm_create(detbus_cosim_shm_t *shm, uint64_t base_addr, size_t 
     shm->size = size;
     shm->base_addr = base_addr;
     shm->owns_fd = true;
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }
 
-int detbus_cosim_shm_create_file(detbus_cosim_shm_t *shm, const char *path,
+int causim_cosim_shm_create_file(causim_cosim_shm_t *shm, const char *path,
                                  uint64_t base_addr, size_t size) {
     if (!shm || !path || !path[0] || size == 0U || strlen(path) >= sizeof(shm->backing_path)) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     memset(shm, 0, sizeof(*shm));
     shm->fd = -1;
 
     int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) {
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
     if (ftruncate(fd, (off_t)size) != 0) {
         close(fd);
         (void)unlink(path);
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
     void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (ptr == MAP_FAILED) {
         close(fd);
         (void)unlink(path);
-        return DETBUS_ERR_NO_MEM;
+        return CAUSIM_ERR_NO_MEM;
     }
     memset(ptr, 0, size);
     shm->fd = fd;
@@ -275,10 +275,10 @@ int detbus_cosim_shm_create_file(detbus_cosim_shm_t *shm, const char *path,
     shm->base_addr = base_addr;
     shm->owns_fd = true;
     snprintf(shm->backing_path, sizeof(shm->backing_path), "%s", path);
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }
 
-void detbus_cosim_shm_close(detbus_cosim_shm_t *shm) {
+void causim_cosim_shm_close(causim_cosim_shm_t *shm) {
     if (!shm) {
         return;
     }
@@ -297,52 +297,52 @@ void detbus_cosim_shm_close(detbus_cosim_shm_t *shm) {
 
 /* ---------- Server Implementation ---------- */
 
-static void cosim_server_irq_sink(detbus_sim_t *sim, uint32_t vector, void *ctx) {
+static void cosim_server_irq_sink(causim_sim_t *sim, uint32_t vector, void *ctx) {
     (void)sim;
-    detbus_cosim_server_t *srv = (detbus_cosim_server_t *)ctx;
+    causim_cosim_server_t *srv = (causim_cosim_server_t *)ctx;
     if (!srv) {
         return;
     }
-    if (srv->pending_irq_count < DETBUS_COSIM_MAX_IRQS) {
+    if (srv->pending_irq_count < CAUSIM_COSIM_MAX_IRQS) {
         srv->pending_irqs[srv->pending_irq_count++] = vector;
     }
 }
 
-int detbus_cosim_server_init(detbus_cosim_server_t *srv, detbus_sim_t *sim,
+int causim_cosim_server_init(causim_cosim_server_t *srv, causim_sim_t *sim,
                              int conn_fd, bool owns_fd) {
     if (!srv || !sim || conn_fd < 0) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     memset(srv, 0, sizeof(*srv));
     srv->sim = sim;
     srv->fd = conn_fd;
     srv->owns_fd = owns_fd;
-    detbus_virq_set_external_sink(detbus_sim_virq(sim), cosim_server_irq_sink, srv);
-    return DETBUS_OK;
+    causim_virq_set_external_sink(causim_sim_virq(sim), cosim_server_irq_sink, srv);
+    return CAUSIM_OK;
 }
 
-int detbus_cosim_server_attach_shm(detbus_cosim_server_t *srv, detbus_cosim_shm_t *shm) {
+int causim_cosim_server_attach_shm(causim_cosim_server_t *srv, causim_cosim_shm_t *shm) {
     if (!srv || !shm || shm->fd < 0 || !shm->ptr || shm->size == 0U) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     srv->shm = shm;
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }
 
-int detbus_cosim_server_listen_unix(detbus_cosim_server_t *srv, detbus_sim_t *sim,
+int causim_cosim_server_listen_unix(causim_cosim_server_t *srv, causim_sim_t *sim,
                                     const char *sock_path) {
     if (!srv || !sim || !sock_path || sock_path[0] == '\0') {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     if (strlen(sock_path) >= sizeof(addr.sun_path)) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
 
     int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (lfd < 0) {
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
     (void)unlink(sock_path);
     addr.sun_family = AF_UNIX;
@@ -351,19 +351,19 @@ int detbus_cosim_server_listen_unix(detbus_cosim_server_t *srv, detbus_sim_t *si
     if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
         listen(lfd, 1) < 0) {
         close(lfd);
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
 
     int cfd = accept(lfd, NULL, NULL);
     close(lfd);
     (void)unlink(sock_path);
     if (cfd < 0) {
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
-    return detbus_cosim_server_init(srv, sim, cfd, true);
+    return causim_cosim_server_init(srv, sim, cfd, true);
 }
 
-void detbus_cosim_server_close(detbus_cosim_server_t *srv) {
+void causim_cosim_server_close(causim_cosim_server_t *srv) {
     if (!srv) {
         return;
     }
@@ -374,95 +374,95 @@ void detbus_cosim_server_close(detbus_cosim_server_t *srv) {
     srv->owns_fd = false;
 }
 
-static int send_server_reply(detbus_cosim_server_t *srv, const detbus_cosim_hdr_t *req,
+static int send_server_reply(causim_cosim_server_t *srv, const causim_cosim_hdr_t *req,
                              uint64_t addr, uint64_t value,
                              const void *payload, uint32_t payload_len, int pass_fd) {
-    detbus_cosim_hdr_t rep;
+    causim_cosim_hdr_t rep;
     memset(&rep, 0, sizeof(rep));
-    rep.magic       = DETBUS_COSIM_MAGIC;
-    rep.version     = DETBUS_COSIM_VERSION;
+    rep.magic       = CAUSIM_COSIM_MAGIC;
+    rep.version     = CAUSIM_COSIM_VERSION;
     rep.op          = req->op;
-    rep.flags       = DETBUS_COSIM_FLAG_REPLY | ((pass_fd >= 0) ? DETBUS_COSIM_FLAG_HAS_FD : 0U);
+    rep.flags       = CAUSIM_COSIM_FLAG_REPLY | ((pass_fd >= 0) ? CAUSIM_COSIM_FLAG_HAS_FD : 0U);
     rep.agent_id    = req->agent_id;
     rep.seq         = req->seq;
-    rep.time_ns     = detbus_sim_now_ns(srv->sim);
-    rep.aux_ns      = detbus_sim_next_event_ns(srv->sim);
+    rep.time_ns     = causim_sim_now_ns(srv->sim);
+    rep.aux_ns      = causim_sim_next_event_ns(srv->sim);
     rep.addr        = addr;
     rep.value       = value;
     rep.payload_len = payload_len;
-    rep.status      = (int32_t)(detbus_sim_is_failed(srv->sim)
-                                    ? detbus_sim_result(srv->sim).status
-                                    : DETBUS_OK);
+    rep.status      = (int32_t)(causim_sim_is_failed(srv->sim)
+                                    ? causim_sim_result(srv->sim).status
+                                    : CAUSIM_OK);
     rep.irq_count   = (uint32_t)srv->pending_irq_count;
 
-    uint8_t wire[DETBUS_COSIM_HDR_BYTES];
+    uint8_t wire[CAUSIM_COSIM_HDR_BYTES];
     encode_hdr(&rep, wire);
     int rc = write_full(srv->fd, wire, sizeof(wire));
-    if (rc != DETBUS_OK) {
+    if (rc != CAUSIM_OK) {
         return rc;
     }
     if (payload_len > 0U && payload) {
         rc = write_full(srv->fd, payload, payload_len);
-        if (rc != DETBUS_OK) {
+        if (rc != CAUSIM_OK) {
             return rc;
         }
     }
     if (srv->pending_irq_count > 0U) {
-        uint8_t irq_wire[DETBUS_COSIM_MAX_IRQS * 4U];
+        uint8_t irq_wire[CAUSIM_COSIM_MAX_IRQS * 4U];
         for (size_t i = 0; i < srv->pending_irq_count; ++i) {
             put_u32_le(irq_wire + i * 4U, srv->pending_irqs[i]);
         }
         rc = write_full(srv->fd, irq_wire, srv->pending_irq_count * 4U);
         srv->pending_irq_count = 0U;
-        if (rc != DETBUS_OK) {
+        if (rc != CAUSIM_OK) {
             return rc;
         }
     }
     if (pass_fd >= 0) {
         rc = send_fd_over_unix(srv->fd, pass_fd);
-        if (rc != DETBUS_OK) {
+        if (rc != CAUSIM_OK) {
             return rc;
         }
     }
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }
 
-detbus_run_result_t detbus_cosim_server_run(detbus_cosim_server_t *srv) {
+causim_run_result_t causim_cosim_server_run(causim_cosim_server_t *srv) {
     if (!srv || !srv->sim || srv->fd < 0) {
-        return detbus_sim_result(NULL);
+        return causim_sim_result(NULL);
     }
 
-    uint8_t *io_buf = (uint8_t *)malloc(DETBUS_COSIM_MAX_PAYLOAD);
+    uint8_t *io_buf = (uint8_t *)malloc(CAUSIM_COSIM_MAX_PAYLOAD);
     if (!io_buf) {
-        detbus_sim_fail(srv->sim, DETBUS_ERR_NO_MEM, "cosim server OOM");
-        return detbus_sim_result(srv->sim);
+        causim_sim_fail(srv->sim, CAUSIM_ERR_NO_MEM, "cosim server OOM");
+        return causim_sim_result(srv->sim);
     }
 
-    detbus_vbus_t *bus = detbus_sim_vbus(srv->sim);
-    detbus_virq_t *virq = detbus_sim_virq(srv->sim);
+    causim_vbus_t *bus = causim_sim_vbus(srv->sim);
+    causim_virq_t *virq = causim_sim_virq(srv->sim);
 
     for (;;) {
-        uint8_t hdr_wire[DETBUS_COSIM_HDR_BYTES];
-        if (read_full(srv->fd, hdr_wire, sizeof(hdr_wire)) != DETBUS_OK) {
+        uint8_t hdr_wire[CAUSIM_COSIM_HDR_BYTES];
+        if (read_full(srv->fd, hdr_wire, sizeof(hdr_wire)) != CAUSIM_OK) {
             break;
         }
 
-        detbus_cosim_hdr_t req;
+        causim_cosim_hdr_t req;
         decode_hdr(hdr_wire, &req);
-        if (req.magic != DETBUS_COSIM_MAGIC || req.version != DETBUS_COSIM_VERSION ||
-            req.payload_len > DETBUS_COSIM_MAX_PAYLOAD) {
-            detbus_sim_fail(srv->sim, DETBUS_ERR_IO, "cosim protocol framing error");
+        if (req.magic != CAUSIM_COSIM_MAGIC || req.version != CAUSIM_COSIM_VERSION ||
+            req.payload_len > CAUSIM_COSIM_MAX_PAYLOAD) {
+            causim_sim_fail(srv->sim, CAUSIM_ERR_IO, "cosim protocol framing error");
             break;
         }
         if (req.payload_len > 0U) {
-            if (read_full(srv->fd, io_buf, req.payload_len) != DETBUS_OK) {
-                detbus_sim_fail(srv->sim, DETBUS_ERR_IO, "cosim truncated payload");
+            if (read_full(srv->fd, io_buf, req.payload_len) != CAUSIM_OK) {
+                causim_sim_fail(srv->sim, CAUSIM_ERR_IO, "cosim truncated payload");
                 break;
             }
         }
 
         srv->rpc_count++;
-        detbus_sim_set_external_agent(srv->sim, (detbus_agent_id_t)req.agent_id);
+        causim_sim_set_external_agent(srv->sim, (causim_agent_id_t)req.agent_id);
 
         uint64_t reply_addr = req.addr;
         uint64_t reply_val = 0U;
@@ -470,88 +470,88 @@ detbus_run_result_t detbus_cosim_server_run(detbus_cosim_server_t *srv) {
         int      pass_fd = -1;
         bool stop = false;
 
-        switch ((detbus_cosim_op_t)req.op) {
-            case DETBUS_COSIM_OP_HELLO:
-                reply_val = detbus_sim_seed(srv->sim);
+        switch ((causim_cosim_op_t)req.op) {
+            case CAUSIM_COSIM_OP_HELLO:
+                reply_val = causim_sim_seed(srv->sim);
                 break;
 
-            case DETBUS_COSIM_OP_STEP:
-                (void)detbus_sim_step_to_ns(srv->sim, req.time_ns);
+            case CAUSIM_COSIM_OP_STEP:
+                (void)causim_sim_step_to_ns(srv->sim, req.time_ns);
                 break;
 
-            case DETBUS_COSIM_OP_MMIO_READ: {
+            case CAUSIM_COSIM_OP_MMIO_READ: {
                 uint32_t w = (uint32_t)req.value;
                 if (w == 1U) {
-                    reply_val = detbus_vbus_mmio_read8(bus, req.agent_id, req.addr);
+                    reply_val = causim_vbus_mmio_read8(bus, req.agent_id, req.addr);
                 } else if (w == 2U) {
-                    reply_val = detbus_vbus_mmio_read16(bus, req.agent_id, req.addr);
+                    reply_val = causim_vbus_mmio_read16(bus, req.agent_id, req.addr);
                 } else if (w == 8U) {
-                    reply_val = detbus_vbus_mmio_read64(bus, req.agent_id, req.addr);
+                    reply_val = causim_vbus_mmio_read64(bus, req.agent_id, req.addr);
                 } else {
-                    reply_val = detbus_vbus_mmio_read32(bus, req.agent_id, req.addr);
+                    reply_val = causim_vbus_mmio_read32(bus, req.agent_id, req.addr);
                 }
                 break;
             }
 
-            case DETBUS_COSIM_OP_MMIO_WRITE: {
+            case CAUSIM_COSIM_OP_MMIO_WRITE: {
                 uint32_t w = req.reserved;
                 if (w == 1U) {
-                    detbus_vbus_mmio_write8(bus, req.agent_id, req.addr, (uint8_t)req.value);
+                    causim_vbus_mmio_write8(bus, req.agent_id, req.addr, (uint8_t)req.value);
                 } else if (w == 2U) {
-                    detbus_vbus_mmio_write16(bus, req.agent_id, req.addr, (uint16_t)req.value);
+                    causim_vbus_mmio_write16(bus, req.agent_id, req.addr, (uint16_t)req.value);
                 } else if (w == 8U) {
-                    detbus_vbus_mmio_write64(bus, req.agent_id, req.addr, req.value);
+                    causim_vbus_mmio_write64(bus, req.agent_id, req.addr, req.value);
                 } else {
-                    detbus_vbus_mmio_write32(bus, req.agent_id, req.addr, (uint32_t)req.value);
+                    causim_vbus_mmio_write32(bus, req.agent_id, req.addr, (uint32_t)req.value);
                 }
                 break;
             }
 
-            case DETBUS_COSIM_OP_SHM_READ: {
+            case CAUSIM_COSIM_OP_SHM_READ: {
                 uint32_t len = (uint32_t)req.value;
-                if (len > DETBUS_COSIM_MAX_PAYLOAD) {
-                    detbus_sim_fail(srv->sim, DETBUS_ERR_BOUNDS, "cosim SHM read > max payload");
+                if (len > CAUSIM_COSIM_MAX_PAYLOAD) {
+                    causim_sim_fail(srv->sim, CAUSIM_ERR_BOUNDS, "cosim SHM read > max payload");
                 } else {
-                    detbus_vbus_shm_read(bus, req.agent_id, req.addr, io_buf, len);
+                    causim_vbus_shm_read(bus, req.agent_id, req.addr, io_buf, len);
                     reply_len = len;
                 }
                 break;
             }
 
-            case DETBUS_COSIM_OP_SHM_WRITE:
-                detbus_vbus_shm_write(bus, req.agent_id, req.addr, io_buf, req.payload_len);
+            case CAUSIM_COSIM_OP_SHM_WRITE:
+                causim_vbus_shm_write(bus, req.agent_id, req.addr, io_buf, req.payload_len);
                 break;
 
-            case DETBUS_COSIM_OP_BARRIER:
-                if (req.value == DETBUS_COSIM_BARRIER_WMB) {
-                    detbus_vbus_wmb(bus, req.agent_id);
-                } else if (req.value == DETBUS_COSIM_BARRIER_RMB) {
-                    detbus_vbus_rmb(bus, req.agent_id);
+            case CAUSIM_COSIM_OP_BARRIER:
+                if (req.value == CAUSIM_COSIM_BARRIER_WMB) {
+                    causim_vbus_wmb(bus, req.agent_id);
+                } else if (req.value == CAUSIM_COSIM_BARRIER_RMB) {
+                    causim_vbus_rmb(bus, req.agent_id);
                 } else {
-                    detbus_vbus_mb(bus, req.agent_id);
+                    causim_vbus_mb(bus, req.agent_id);
                 }
                 break;
 
-            case DETBUS_COSIM_OP_DMA_FLUSH:
-                detbus_vbus_dma_flush(bus, req.agent_id, req.addr, (size_t)req.value);
+            case CAUSIM_COSIM_OP_DMA_FLUSH:
+                causim_vbus_dma_flush(bus, req.agent_id, req.addr, (size_t)req.value);
                 break;
 
-            case DETBUS_COSIM_OP_DMA_INV:
-                detbus_vbus_dma_inv(bus, req.agent_id, req.addr, (size_t)req.value);
+            case CAUSIM_COSIM_OP_DMA_INV:
+                causim_vbus_dma_inv(bus, req.agent_id, req.addr, (size_t)req.value);
                 break;
 
-            case DETBUS_COSIM_OP_IRQ_RAISE:
-                detbus_virq_raise(virq, (uint32_t)req.value);
+            case CAUSIM_COSIM_OP_IRQ_RAISE:
+                causim_virq_raise(virq, (uint32_t)req.value);
                 break;
 
-            case DETBUS_COSIM_OP_SHUTDOWN:
-                (void)detbus_checker_verify_all(detbus_sim_checker(srv->sim));
+            case CAUSIM_COSIM_OP_SHUTDOWN:
+                (void)causim_checker_verify_all(causim_sim_checker(srv->sim));
                 stop = true;
                 break;
 
-            case DETBUS_COSIM_OP_SHM_MAP:
+            case CAUSIM_COSIM_OP_SHM_MAP:
                 if (!srv->shm || srv->shm->fd < 0 || srv->shm->size == 0U) {
-                    detbus_sim_fail(srv->sim, DETBUS_ERR_INVALID_ARG,
+                    causim_sim_fail(srv->sim, CAUSIM_ERR_INVALID_ARG,
                                     "cosim OP_SHM_MAP requested but server has no attached mmap SHM");
                 } else {
                     reply_addr = srv->shm->base_addr;
@@ -561,62 +561,62 @@ detbus_run_result_t detbus_cosim_server_run(detbus_cosim_server_t *srv) {
                 break;
 
             default:
-                detbus_sim_fail(srv->sim, DETBUS_ERR_INVALID_ARG,
+                causim_sim_fail(srv->sim, CAUSIM_ERR_INVALID_ARG,
                                 "cosim unknown op %u", (unsigned)req.op);
                 break;
         }
 
         if (send_server_reply(srv, &req, reply_addr, reply_val,
-                              reply_len > 0U ? io_buf : NULL, reply_len, pass_fd) != DETBUS_OK) {
+                              reply_len > 0U ? io_buf : NULL, reply_len, pass_fd) != CAUSIM_OK) {
             break;
         }
-        if (stop || detbus_sim_is_failed(srv->sim)) {
+        if (stop || causim_sim_is_failed(srv->sim)) {
             break;
         }
     }
 
     free(io_buf);
-    return detbus_sim_result(srv->sim);
+    return causim_sim_result(srv->sim);
 }
 
 /* ---------- Client Implementation ---------- */
 
-int detbus_cosim_client_init(detbus_cosim_client_t *cli, int conn_fd, bool owns_fd) {
+int causim_cosim_client_init(causim_cosim_client_t *cli, int conn_fd, bool owns_fd) {
     if (!cli || conn_fd < 0) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     memset(cli, 0, sizeof(*cli));
     cli->fd = conn_fd;
     cli->owns_fd = owns_fd;
     cli->next_seq = 1U;
     cli->server_next_event_ns = UINT64_MAX;
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }
 
-int detbus_cosim_client_connect_unix(detbus_cosim_client_t *cli, const char *sock_path) {
+int causim_cosim_client_connect_unix(causim_cosim_client_t *cli, const char *sock_path) {
     if (!cli || !sock_path || sock_path[0] == '\0') {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     if (strlen(sock_path) >= sizeof(addr.sun_path)) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) {
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
     addr.sun_family = AF_UNIX;
     memcpy(addr.sun_path, sock_path, strlen(sock_path) + 1U);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         close(fd);
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
-    return detbus_cosim_client_init(cli, fd, true);
+    return causim_cosim_client_init(cli, fd, true);
 }
 
-void detbus_cosim_client_set_irq_cb(detbus_cosim_client_t *cli,
-                                    detbus_cosim_irq_cb cb, void *ctx) {
+void causim_cosim_client_set_irq_cb(causim_cosim_client_t *cli,
+                                    causim_cosim_irq_cb cb, void *ctx) {
     if (!cli) {
         return;
     }
@@ -624,7 +624,7 @@ void detbus_cosim_client_set_irq_cb(detbus_cosim_client_t *cli,
     cli->irq_ctx = ctx;
 }
 
-void detbus_cosim_client_close(detbus_cosim_client_t *cli) {
+void causim_cosim_client_close(causim_cosim_client_t *cli) {
     if (!cli) {
         return;
     }
@@ -635,48 +635,48 @@ void detbus_cosim_client_close(detbus_cosim_client_t *cli) {
     cli->owns_fd = false;
 }
 
-static int client_rpc_ex(detbus_cosim_client_t *cli, detbus_cosim_hdr_t *req,
-                         const void *tx_payload, detbus_cosim_hdr_t *rep,
+static int client_rpc_ex(causim_cosim_client_t *cli, causim_cosim_hdr_t *req,
+                         const void *tx_payload, causim_cosim_hdr_t *rep,
                          void *rx_payload, size_t rx_cap, int *out_fd) {
     if (!cli || cli->fd < 0 || !req || !rep) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     if (out_fd) {
         *out_fd = -1;
     }
-    req->magic = DETBUS_COSIM_MAGIC;
-    req->version = DETBUS_COSIM_VERSION;
+    req->magic = CAUSIM_COSIM_MAGIC;
+    req->version = CAUSIM_COSIM_VERSION;
     req->flags = 0U;
     req->seq = cli->next_seq++;
 
-    uint8_t wire[DETBUS_COSIM_HDR_BYTES];
+    uint8_t wire[CAUSIM_COSIM_HDR_BYTES];
     encode_hdr(req, wire);
     int rc = write_full(cli->fd, wire, sizeof(wire));
-    if (rc != DETBUS_OK) {
+    if (rc != CAUSIM_OK) {
         return rc;
     }
     if (req->payload_len > 0U && tx_payload) {
         rc = write_full(cli->fd, tx_payload, req->payload_len);
-        if (rc != DETBUS_OK) {
+        if (rc != CAUSIM_OK) {
             return rc;
         }
     }
 
     rc = read_full(cli->fd, wire, sizeof(wire));
-    if (rc != DETBUS_OK) {
+    if (rc != CAUSIM_OK) {
         return rc;
     }
     decode_hdr(wire, rep);
-    if (rep->magic != DETBUS_COSIM_MAGIC || rep->version != DETBUS_COSIM_VERSION ||
-        rep->seq != req->seq || (rep->flags & DETBUS_COSIM_FLAG_REPLY) == 0U) {
-        return DETBUS_ERR_IO;
+    if (rep->magic != CAUSIM_COSIM_MAGIC || rep->version != CAUSIM_COSIM_VERSION ||
+        rep->seq != req->seq || (rep->flags & CAUSIM_COSIM_FLAG_REPLY) == 0U) {
+        return CAUSIM_ERR_IO;
     }
-    if (rep->payload_len > rx_cap || rep->irq_count > DETBUS_COSIM_MAX_IRQS) {
-        return DETBUS_ERR_BOUNDS;
+    if (rep->payload_len > rx_cap || rep->irq_count > CAUSIM_COSIM_MAX_IRQS) {
+        return CAUSIM_ERR_BOUNDS;
     }
     if (rep->payload_len > 0U) {
         rc = read_full(cli->fd, rx_payload, rep->payload_len);
-        if (rc != DETBUS_OK) {
+        if (rc != CAUSIM_OK) {
             return rc;
         }
     }
@@ -685,9 +685,9 @@ static int client_rpc_ex(detbus_cosim_client_t *cli, detbus_cosim_hdr_t *req,
     cli->server_next_event_ns = rep->aux_ns;
 
     if (rep->irq_count > 0U) {
-        uint8_t irq_wire[DETBUS_COSIM_MAX_IRQS * 4U];
+        uint8_t irq_wire[CAUSIM_COSIM_MAX_IRQS * 4U];
         rc = read_full(cli->fd, irq_wire, rep->irq_count * 4U);
-        if (rc != DETBUS_OK) {
+        if (rc != CAUSIM_OK) {
             return rc;
         }
         if (cli->irq_cb) {
@@ -698,10 +698,10 @@ static int client_rpc_ex(detbus_cosim_client_t *cli, detbus_cosim_hdr_t *req,
         }
     }
 
-    if ((rep->flags & DETBUS_COSIM_FLAG_HAS_FD) != 0U) {
+    if ((rep->flags & CAUSIM_COSIM_FLAG_HAS_FD) != 0U) {
         int rfd = -1;
         rc = recv_fd_over_unix(cli->fd, &rfd);
-        if (rc != DETBUS_OK) {
+        if (rc != CAUSIM_OK) {
             return rc;
         }
         if (out_fd) {
@@ -714,28 +714,28 @@ static int client_rpc_ex(detbus_cosim_client_t *cli, detbus_cosim_hdr_t *req,
     return (int)rep->status;
 }
 
-static int client_rpc(detbus_cosim_client_t *cli, detbus_cosim_hdr_t *req,
-                      const void *tx_payload, detbus_cosim_hdr_t *rep,
+static int client_rpc(causim_cosim_client_t *cli, causim_cosim_hdr_t *req,
+                      const void *tx_payload, causim_cosim_hdr_t *rep,
                       void *rx_payload, size_t rx_cap) {
     return client_rpc_ex(cli, req, tx_payload, rep, rx_payload, rx_cap, NULL);
 }
 
-int detbus_cosim_client_hello(detbus_cosim_client_t *cli, uint64_t *out_seed) {
-    detbus_cosim_hdr_t req, rep;
+int causim_cosim_client_hello(causim_cosim_client_t *cli, uint64_t *out_seed) {
+    causim_cosim_hdr_t req, rep;
     memset(&req, 0, sizeof(req));
-    req.op = DETBUS_COSIM_OP_HELLO;
+    req.op = CAUSIM_COSIM_OP_HELLO;
     int rc = client_rpc(cli, &req, NULL, &rep, NULL, 0U);
-    if (rc == DETBUS_OK && out_seed) {
+    if (rc == CAUSIM_OK && out_seed) {
         *out_seed = rep.value;
     }
     return rc;
 }
 
-int detbus_cosim_client_step(detbus_cosim_client_t *cli, uint64_t target_ns,
+int causim_cosim_client_step(causim_cosim_client_t *cli, uint64_t target_ns,
                              uint64_t *out_next_event_ns) {
-    detbus_cosim_hdr_t req, rep;
+    causim_cosim_hdr_t req, rep;
     memset(&req, 0, sizeof(req));
-    req.op = DETBUS_COSIM_OP_STEP;
+    req.op = CAUSIM_COSIM_OP_STEP;
     req.time_ns = target_ns;
     int rc = client_rpc(cli, &req, NULL, &rep, NULL, 0U);
     if (out_next_event_ns) {
@@ -744,26 +744,26 @@ int detbus_cosim_client_step(detbus_cosim_client_t *cli, uint64_t target_ns,
     return rc;
 }
 
-int detbus_cosim_client_mmio_read(detbus_cosim_client_t *cli, detbus_agent_id_t agent,
+int causim_cosim_client_mmio_read(causim_cosim_client_t *cli, causim_agent_id_t agent,
                                   uint64_t addr, uint32_t width_bytes, uint64_t *out_val) {
-    detbus_cosim_hdr_t req, rep;
+    causim_cosim_hdr_t req, rep;
     memset(&req, 0, sizeof(req));
-    req.op = DETBUS_COSIM_OP_MMIO_READ;
+    req.op = CAUSIM_COSIM_OP_MMIO_READ;
     req.agent_id = agent;
     req.addr = addr;
     req.value = width_bytes;
     int rc = client_rpc(cli, &req, NULL, &rep, NULL, 0U);
-    if (rc == DETBUS_OK && out_val) {
+    if (rc == CAUSIM_OK && out_val) {
         *out_val = rep.value;
     }
     return rc;
 }
 
-int detbus_cosim_client_mmio_write(detbus_cosim_client_t *cli, detbus_agent_id_t agent,
+int causim_cosim_client_mmio_write(causim_cosim_client_t *cli, causim_agent_id_t agent,
                                    uint64_t addr, uint32_t width_bytes, uint64_t val) {
-    detbus_cosim_hdr_t req, rep;
+    causim_cosim_hdr_t req, rep;
     memset(&req, 0, sizeof(req));
-    req.op = DETBUS_COSIM_OP_MMIO_WRITE;
+    req.op = CAUSIM_COSIM_OP_MMIO_WRITE;
     req.agent_id = agent;
     req.addr = addr;
     req.value = val;
@@ -771,89 +771,89 @@ int detbus_cosim_client_mmio_write(detbus_cosim_client_t *cli, detbus_agent_id_t
     return client_rpc(cli, &req, NULL, &rep, NULL, 0U);
 }
 
-int detbus_cosim_client_shm_read(detbus_cosim_client_t *cli, detbus_agent_id_t agent,
+int causim_cosim_client_shm_read(causim_cosim_client_t *cli, causim_agent_id_t agent,
                                  uint64_t addr, void *dst, size_t len) {
-    if (!dst || len > DETBUS_COSIM_MAX_PAYLOAD) {
-        return DETBUS_ERR_INVALID_ARG;
+    if (!dst || len > CAUSIM_COSIM_MAX_PAYLOAD) {
+        return CAUSIM_ERR_INVALID_ARG;
     }
-    detbus_cosim_hdr_t req, rep;
+    causim_cosim_hdr_t req, rep;
     memset(&req, 0, sizeof(req));
-    req.op = DETBUS_COSIM_OP_SHM_READ;
+    req.op = CAUSIM_COSIM_OP_SHM_READ;
     req.agent_id = agent;
     req.addr = addr;
     req.value = (uint64_t)len;
     return client_rpc(cli, &req, NULL, &rep, dst, len);
 }
 
-int detbus_cosim_client_shm_write(detbus_cosim_client_t *cli, detbus_agent_id_t agent,
+int causim_cosim_client_shm_write(causim_cosim_client_t *cli, causim_agent_id_t agent,
                                   uint64_t addr, const void *src, size_t len) {
-    if (!src || len > DETBUS_COSIM_MAX_PAYLOAD) {
-        return DETBUS_ERR_INVALID_ARG;
+    if (!src || len > CAUSIM_COSIM_MAX_PAYLOAD) {
+        return CAUSIM_ERR_INVALID_ARG;
     }
-    detbus_cosim_hdr_t req, rep;
+    causim_cosim_hdr_t req, rep;
     memset(&req, 0, sizeof(req));
-    req.op = DETBUS_COSIM_OP_SHM_WRITE;
+    req.op = CAUSIM_COSIM_OP_SHM_WRITE;
     req.agent_id = agent;
     req.addr = addr;
     req.payload_len = (uint32_t)len;
     return client_rpc(cli, &req, src, &rep, NULL, 0U);
 }
 
-int detbus_cosim_client_barrier(detbus_cosim_client_t *cli, detbus_agent_id_t agent,
-                                detbus_cosim_barrier_kind_t kind) {
-    detbus_cosim_hdr_t req, rep;
+int causim_cosim_client_barrier(causim_cosim_client_t *cli, causim_agent_id_t agent,
+                                causim_cosim_barrier_kind_t kind) {
+    causim_cosim_hdr_t req, rep;
     memset(&req, 0, sizeof(req));
-    req.op = DETBUS_COSIM_OP_BARRIER;
+    req.op = CAUSIM_COSIM_OP_BARRIER;
     req.agent_id = agent;
     req.value = (uint64_t)kind;
     return client_rpc(cli, &req, NULL, &rep, NULL, 0U);
 }
 
-int detbus_cosim_client_dma_flush(detbus_cosim_client_t *cli, detbus_agent_id_t agent,
+int causim_cosim_client_dma_flush(causim_cosim_client_t *cli, causim_agent_id_t agent,
                                   uint64_t addr, size_t len) {
-    detbus_cosim_hdr_t req, rep;
+    causim_cosim_hdr_t req, rep;
     memset(&req, 0, sizeof(req));
-    req.op = DETBUS_COSIM_OP_DMA_FLUSH;
+    req.op = CAUSIM_COSIM_OP_DMA_FLUSH;
     req.agent_id = agent;
     req.addr = addr;
     req.value = (uint64_t)len;
     return client_rpc(cli, &req, NULL, &rep, NULL, 0U);
 }
 
-int detbus_cosim_client_dma_inv(detbus_cosim_client_t *cli, detbus_agent_id_t agent,
+int causim_cosim_client_dma_inv(causim_cosim_client_t *cli, causim_agent_id_t agent,
                                 uint64_t addr, size_t len) {
-    detbus_cosim_hdr_t req, rep;
+    causim_cosim_hdr_t req, rep;
     memset(&req, 0, sizeof(req));
-    req.op = DETBUS_COSIM_OP_DMA_INV;
+    req.op = CAUSIM_COSIM_OP_DMA_INV;
     req.agent_id = agent;
     req.addr = addr;
     req.value = (uint64_t)len;
     return client_rpc(cli, &req, NULL, &rep, NULL, 0U);
 }
 
-int detbus_cosim_client_irq_raise(detbus_cosim_client_t *cli, detbus_agent_id_t agent,
+int causim_cosim_client_irq_raise(causim_cosim_client_t *cli, causim_agent_id_t agent,
                                   uint32_t vector) {
-    detbus_cosim_hdr_t req, rep;
+    causim_cosim_hdr_t req, rep;
     memset(&req, 0, sizeof(req));
-    req.op = DETBUS_COSIM_OP_IRQ_RAISE;
+    req.op = CAUSIM_COSIM_OP_IRQ_RAISE;
     req.agent_id = agent;
     req.value = vector;
     return client_rpc(cli, &req, NULL, &rep, NULL, 0U);
 }
 
-int detbus_cosim_client_map_shm(detbus_cosim_client_t *cli, detbus_cosim_shm_t *out_shm) {
+int causim_cosim_client_map_shm(causim_cosim_client_t *cli, causim_cosim_shm_t *out_shm) {
     if (!cli || !out_shm) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     memset(out_shm, 0, sizeof(*out_shm));
     out_shm->fd = -1;
 
-    detbus_cosim_hdr_t req, rep;
+    causim_cosim_hdr_t req, rep;
     memset(&req, 0, sizeof(req));
-    req.op = DETBUS_COSIM_OP_SHM_MAP;
+    req.op = CAUSIM_COSIM_OP_SHM_MAP;
     int rfd = -1;
     int rc = client_rpc_ex(cli, &req, NULL, &rep, NULL, 0U, &rfd);
-    if (rc != DETBUS_OK) {
+    if (rc != CAUSIM_OK) {
         if (rfd >= 0) {
             close(rfd);
         }
@@ -863,29 +863,29 @@ int detbus_cosim_client_map_shm(detbus_cosim_client_t *cli, detbus_cosim_shm_t *
         if (rfd >= 0) {
             close(rfd);
         }
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
     size_t sz = (size_t)rep.value;
     void *ptr = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED, rfd, 0);
     if (ptr == MAP_FAILED) {
         close(rfd);
-        return DETBUS_ERR_NO_MEM;
+        return CAUSIM_ERR_NO_MEM;
     }
     out_shm->fd = rfd;
     out_shm->ptr = ptr;
     out_shm->size = sz;
     out_shm->base_addr = rep.addr;
     out_shm->owns_fd = true;
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }
 
-int detbus_cosim_client_shutdown(detbus_cosim_client_t *cli, detbus_status_t *out_status) {
-    detbus_cosim_hdr_t req, rep;
+int causim_cosim_client_shutdown(causim_cosim_client_t *cli, causim_status_t *out_status) {
+    causim_cosim_hdr_t req, rep;
     memset(&req, 0, sizeof(req));
-    req.op = DETBUS_COSIM_OP_SHUTDOWN;
+    req.op = CAUSIM_COSIM_OP_SHUTDOWN;
     int rc = client_rpc(cli, &req, NULL, &rep, NULL, 0U);
     if (out_status) {
-        *out_status = (detbus_status_t)rep.status;
+        *out_status = (causim_status_t)rep.status;
     }
     return rc;
 }

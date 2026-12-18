@@ -58,9 +58,9 @@ int main(int argc, char **argv) {
     for (uint64_t i = 0; i < fuzz_count; ++i) {
         uint64_t cur_seed = seed + i;
         const char *out_trace = (fuzz_count == 1U) ? trace_path : NULL;
-        detbus_run_result_t res = ras_zoo_run(cur_seed, mode, out_trace);
+        causim_run_result_t res = ras_zoo_run(cur_seed, mode, out_trace);
 
-        if (res.status == DETBUS_OK) {
+        if (res.status == CAUSIM_OK) {
             passed++;
             if (fuzz_count == 1U) {
                 printf("[PASS] mode=%s seed=%llu steps=%llu time=%llu ns\n",
@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
                    "       repro:  %s --mode %s --seed %llu --trace ras_repro.json\n",
                    ras_bug_mode_name(mode),
                    (unsigned long long)res.seed,
-                   detbus_status_str(res.status),
+                   causim_status_str(res.status),
                    (unsigned long long)res.steps,
                    (unsigned long long)res.now_ns,
                    res.reason,

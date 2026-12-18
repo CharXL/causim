@@ -1,6 +1,6 @@
-#include "detbus/scenario.h"
-#include "detbus/checker.h"
-#include "detbus/trace.h"
+#include "causim/scenario.h"
+#include "causim/checker.h"
+#include "causim/trace.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -11,8 +11,8 @@
  * Deterministic Fault Gate
  * ============================================================================ */
 
-static void fault_gate_init_common(detbus_fault_gate_t *g, const char *name,
-                                   detbus_fault_mode_t mode) {
+static void fault_gate_init_common(causim_fault_gate_t *g, const char *name,
+                                   causim_fault_mode_t mode) {
     if (!g) {
         return;
     }
@@ -21,14 +21,14 @@ static void fault_gate_init_common(detbus_fault_gate_t *g, const char *name,
     g->mode = mode;
 }
 
-void detbus_fault_gate_init_off(detbus_fault_gate_t *g, const char *name) {
-    fault_gate_init_common(g, name, DETBUS_FAULT_OFF);
+void causim_fault_gate_init_off(causim_fault_gate_t *g, const char *name) {
+    fault_gate_init_common(g, name, CAUSIM_FAULT_OFF);
 }
 
-void detbus_fault_gate_init_prob(detbus_fault_gate_t *g, const char *name,
+void causim_fault_gate_init_prob(causim_fault_gate_t *g, const char *name,
                                  uint32_t prob_ppm, uint64_t max_hits,
                                  uint64_t cooldown_calls) {
-    fault_gate_init_common(g, name, DETBUS_FAULT_PROB_PPM);
+    fault_gate_init_common(g, name, CAUSIM_FAULT_PROB_PPM);
     if (!g) {
         return;
     }
@@ -37,9 +37,9 @@ void detbus_fault_gate_init_prob(detbus_fault_gate_t *g, const char *name,
     g->cooldown_calls = cooldown_calls;
 }
 
-void detbus_fault_gate_init_oneshot(detbus_fault_gate_t *g, const char *name,
+void causim_fault_gate_init_oneshot(causim_fault_gate_t *g, const char *name,
                                     uint64_t target_call, uint64_t burst_len) {
-    fault_gate_init_common(g, name, DETBUS_FAULT_ONESHOT_AT);
+    fault_gate_init_common(g, name, CAUSIM_FAULT_ONESHOT_AT);
     if (!g) {
         return;
     }
@@ -47,9 +47,9 @@ void detbus_fault_gate_init_oneshot(detbus_fault_gate_t *g, const char *name,
     g->burst_len = (burst_len == 0ULL) ? 1ULL : burst_len;
 }
 
-void detbus_fault_gate_init_periodic(detbus_fault_gate_t *g, const char *name,
+void causim_fault_gate_init_periodic(causim_fault_gate_t *g, const char *name,
                                      uint64_t period_n, uint64_t max_hits) {
-    fault_gate_init_common(g, name, DETBUS_FAULT_EVERY_N);
+    fault_gate_init_common(g, name, CAUSIM_FAULT_EVERY_N);
     if (!g) {
         return;
     }
@@ -57,16 +57,16 @@ void detbus_fault_gate_init_periodic(detbus_fault_gate_t *g, const char *name,
     g->max_hits = max_hits;
 }
 
-void detbus_fault_gate_init_mask64(detbus_fault_gate_t *g, const char *name,
+void causim_fault_gate_init_mask64(causim_fault_gate_t *g, const char *name,
                                    uint64_t mask64) {
-    fault_gate_init_common(g, name, DETBUS_FAULT_MASK64);
+    fault_gate_init_common(g, name, CAUSIM_FAULT_MASK64);
     if (!g) {
         return;
     }
     g->mask64 = mask64;
 }
 
-void detbus_fault_gate_reset(detbus_fault_gate_t *g) {
+void causim_fault_gate_reset(causim_fault_gate_t *g) {
     if (!g) {
         return;
     }
@@ -77,13 +77,13 @@ void detbus_fault_gate_reset(detbus_fault_gate_t *g) {
     g->has_hit = false;
 }
 
-bool detbus_fault_gate_should_fire(detbus_fault_gate_t *g, detbus_sim_t *sim) {
+bool causim_fault_gate_should_fire(causim_fault_gate_t *g, causim_sim_t *sim) {
     if (!g) {
         return false;
     }
     uint64_t call_idx = g->calls++;
 
-    if (g->mode == DETBUS_FAULT_OFF) {
+    if (g->mode == CAUSIM_FAULT_OFF) {
         return false;
     }
     if (g->max_hits > 0ULL && g->hits >= g->max_hits) {
@@ -96,24 +96,24 @@ bool detbus_fault_gate_should_fire(detbus_fault_gate_t *g, detbus_sim_t *sim) {
 
     bool fire = false;
     switch (g->mode) {
-        case DETBUS_FAULT_PROB_PPM:
+        case CAUSIM_FAULT_PROB_PPM:
             if (sim) {
-                fire = detbus_prng_chance_ppm(detbus_sim_prng(sim), g->prob_ppm);
+                fire = causim_prng_chance_ppm(causim_sim_prng(sim), g->prob_ppm);
             }
             break;
-        case DETBUS_FAULT_ONESHOT_AT:
+        case CAUSIM_FAULT_ONESHOT_AT:
             fire = (call_idx >= g->target_call &&
                     call_idx < g->target_call + g->burst_len);
             break;
-        case DETBUS_FAULT_EVERY_N:
+        case CAUSIM_FAULT_EVERY_N:
             fire = (g->period_n > 0ULL) && (((call_idx + 1ULL) % g->period_n) == 0ULL);
             break;
-        case DETBUS_FAULT_MASK64:
+        case CAUSIM_FAULT_MASK64:
             if (call_idx < 64ULL) {
                 fire = ((g->mask64 >> call_idx) & 1ULL) != 0ULL;
             }
             break;
-        case DETBUS_FAULT_OFF:
+        case CAUSIM_FAULT_OFF:
         default:
             break;
     }
@@ -126,11 +126,11 @@ bool detbus_fault_gate_should_fire(detbus_fault_gate_t *g, detbus_sim_t *sim) {
         }
         g->has_hit = true;
         if (sim) {
-            detbus_agent_id_t ag = detbus_sim_current_agent(sim);
-            detbus_trace_record(detbus_sim_trace(sim), DETBUS_TRACE_USER,
-                                ag, detbus_sim_current_fiber(sim),
+            causim_agent_id_t ag = causim_sim_current_agent(sim);
+            causim_trace_record(causim_sim_trace(sim), CAUSIM_TRACE_USER,
+                                ag, causim_sim_current_fiber(sim),
                                 call_idx, g->hits, (uint32_t)g->mode, g->name);
-            detbus_trace_counter(detbus_sim_trace(sim), ag, g->name, g->hits);
+            causim_trace_counter(causim_sim_trace(sim), ag, g->name, g->hits);
         }
     }
     return fire;
@@ -140,7 +140,7 @@ bool detbus_fault_gate_should_fire(detbus_fault_gate_t *g, detbus_sim_t *sim) {
  * Deterministic Weighted Scenario Engine
  * ============================================================================ */
 
-void detbus_scenario_init(detbus_scenario_t *sc, detbus_sim_t *sim, const char *name) {
+void causim_scenario_init(causim_scenario_t *sc, causim_sim_t *sim, const char *name) {
     if (!sc) {
         return;
     }
@@ -149,16 +149,16 @@ void detbus_scenario_init(detbus_scenario_t *sc, detbus_sim_t *sim, const char *
     snprintf(sc->name, sizeof(sc->name), "%s", (name && name[0]) ? name : "scenario");
 }
 
-int detbus_scenario_add_action(detbus_scenario_t *sc,
-                               const detbus_scenario_action_cfg_t *cfg) {
+int causim_scenario_add_action(causim_scenario_t *sc,
+                               const causim_scenario_action_cfg_t *cfg) {
     if (!sc || !cfg || !cfg->run) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
-    if (sc->action_count >= DETBUS_SCENARIO_MAX_ACTIONS) {
-        return DETBUS_ERR_LIMIT;
+    if (sc->action_count >= CAUSIM_SCENARIO_MAX_ACTIONS) {
+        return CAUSIM_ERR_LIMIT;
     }
     size_t id = sc->action_count++;
-    detbus_scenario_action_t *a = &sc->actions[id];
+    causim_scenario_action_t *a = &sc->actions[id];
     memset(a, 0, sizeof(*a));
     snprintf(a->name, sizeof(a->name), "%s",
              (cfg->name && cfg->name[0]) ? cfg->name : "action");
@@ -171,19 +171,19 @@ int detbus_scenario_add_action(detbus_scenario_t *sc,
     return (int)id;
 }
 
-int detbus_scenario_attach_gate(detbus_scenario_t *sc, detbus_fault_gate_t *gate) {
+int causim_scenario_attach_gate(causim_scenario_t *sc, causim_fault_gate_t *gate) {
     if (!sc || !gate) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
-    if (sc->gate_count >= DETBUS_SCENARIO_MAX_GATES) {
-        return DETBUS_ERR_LIMIT;
+    if (sc->gate_count >= CAUSIM_SCENARIO_MAX_GATES) {
+        return CAUSIM_ERR_LIMIT;
     }
     sc->gates[sc->gate_count++] = gate;
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }
 
-void detbus_scenario_set_step_hook(detbus_scenario_t *sc,
-                                   detbus_scenario_step_fn on_step, void *ctx) {
+void causim_scenario_set_step_hook(causim_scenario_t *sc,
+                                   causim_scenario_step_fn on_step, void *ctx) {
     if (!sc) {
         return;
     }
@@ -191,65 +191,65 @@ void detbus_scenario_set_step_hook(detbus_scenario_t *sc,
     sc->on_step_ctx = ctx;
 }
 
-static detbus_status_t scenario_execute_action(detbus_scenario_t *sc, uint32_t action_id) {
+static causim_status_t scenario_execute_action(causim_scenario_t *sc, uint32_t action_id) {
     if (!sc || !sc->sim || action_id >= sc->action_count) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
-    detbus_sim_t *sim = sc->sim;
-    if (detbus_sim_is_failed(sim)) {
-        return detbus_sim_result(sim).status;
+    causim_sim_t *sim = sc->sim;
+    if (causim_sim_is_failed(sim)) {
+        return causim_sim_result(sim).status;
     }
 
     uint64_t step_idx = sc->total_steps_executed++;
-    detbus_scenario_action_t *a = &sc->actions[action_id];
+    causim_scenario_action_t *a = &sc->actions[action_id];
     a->exec_count++;
     a->last_step = step_idx;
     a->has_run = true;
 
-    if (sc->history_count < DETBUS_SCENARIO_MAX_HISTORY) {
-        detbus_scenario_record_t *rec = &sc->history[sc->history_count++];
+    if (sc->history_count < CAUSIM_SCENARIO_MAX_HISTORY) {
+        causim_scenario_record_t *rec = &sc->history[sc->history_count++];
         rec->step_idx = step_idx;
-        rec->ts_ns = detbus_sim_now_ns(sim);
+        rec->ts_ns = causim_sim_now_ns(sim);
         rec->action_id = action_id;
     } else {
         sc->history_truncated = true;
     }
 
-    detbus_trace_record(detbus_sim_trace(sim), DETBUS_TRACE_USER,
-                        detbus_sim_current_agent(sim),
-                        detbus_sim_current_fiber(sim),
+    causim_trace_record(causim_sim_trace(sim), CAUSIM_TRACE_USER,
+                        causim_sim_current_agent(sim),
+                        causim_sim_current_fiber(sim),
                         step_idx, (uint64_t)action_id,
                         a->is_fault ? 1U : 0U, a->name);
 
     a->run(sim, step_idx, a->ctx);
 
-    if (!detbus_sim_is_failed(sim) && sc->on_step) {
+    if (!causim_sim_is_failed(sim) && sc->on_step) {
         sc->on_step(sim, step_idx, sc->on_step_ctx);
     }
 
-    if (!detbus_sim_is_failed(sim)) {
-        (void)detbus_checker_verify_all(detbus_sim_checker(sim));
+    if (!causim_sim_is_failed(sim)) {
+        (void)causim_checker_verify_all(causim_sim_checker(sim));
     }
 
-    return detbus_sim_is_failed(sim) ? detbus_sim_result(sim).status : DETBUS_OK;
+    return causim_sim_is_failed(sim) ? causim_sim_result(sim).status : CAUSIM_OK;
 }
 
-int detbus_scenario_step_once(detbus_scenario_t *sc) {
+int causim_scenario_step_once(causim_scenario_t *sc) {
     if (!sc || !sc->sim) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
-    if (detbus_sim_is_failed(sc->sim)) {
-        return (int)detbus_sim_result(sc->sim).status;
+    if (causim_sim_is_failed(sc->sim)) {
+        return (int)causim_sim_result(sc->sim).status;
     }
 
     uint64_t next_step = sc->total_steps_executed;
-    uint32_t eligible_ids[DETBUS_SCENARIO_MAX_ACTIONS];
-    uint32_t eligible_weights[DETBUS_SCENARIO_MAX_ACTIONS];
+    uint32_t eligible_ids[CAUSIM_SCENARIO_MAX_ACTIONS];
+    uint32_t eligible_weights[CAUSIM_SCENARIO_MAX_ACTIONS];
     size_t   eligible_count = 0U;
     uint64_t total_weight = 0ULL;
 
     for (size_t i = 0U; i < sc->action_count; ++i) {
-        detbus_scenario_action_t *a = &sc->actions[i];
+        causim_scenario_action_t *a = &sc->actions[i];
         if (a->weight == 0U) {
             continue;
         }
@@ -267,10 +267,10 @@ int detbus_scenario_step_once(detbus_scenario_t *sc) {
     }
 
     if (eligible_count == 0U || total_weight == 0ULL) {
-        return DETBUS_ERR_LIMIT;
+        return CAUSIM_ERR_LIMIT;
     }
 
-    uint64_t pick = detbus_prng_range(detbus_sim_prng(sc->sim), total_weight);
+    uint64_t pick = causim_prng_range(causim_sim_prng(sc->sim), total_weight);
     uint64_t acc = 0ULL;
     uint32_t chosen = eligible_ids[eligible_count - 1U];
     for (size_t i = 0U; i < eligible_count; ++i) {
@@ -281,59 +281,59 @@ int detbus_scenario_step_once(detbus_scenario_t *sc) {
         }
     }
 
-    detbus_status_t st = scenario_execute_action(sc, chosen);
-    if (st != DETBUS_OK) {
+    causim_status_t st = scenario_execute_action(sc, chosen);
+    if (st != CAUSIM_OK) {
         return (int)st;
     }
     return (int)chosen;
 }
 
-detbus_status_t detbus_scenario_run(detbus_scenario_t *sc, uint64_t num_steps) {
+causim_status_t causim_scenario_run(causim_scenario_t *sc, uint64_t num_steps) {
     if (!sc || !sc->sim) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     for (uint64_t i = 0ULL; i < num_steps; ++i) {
-        if (detbus_sim_is_failed(sc->sim)) {
-            return detbus_sim_result(sc->sim).status;
+        if (causim_sim_is_failed(sc->sim)) {
+            return causim_sim_result(sc->sim).status;
         }
-        int rc = detbus_scenario_step_once(sc);
+        int rc = causim_scenario_step_once(sc);
         if (rc < 0) {
-            if (rc == DETBUS_ERR_LIMIT && !detbus_sim_is_failed(sc->sim)) {
+            if (rc == CAUSIM_ERR_LIMIT && !causim_sim_is_failed(sc->sim)) {
                 /* No action eligible at this tick; still allow external clock step. */
                 if (sc->on_step) {
                     sc->on_step(sc->sim, sc->total_steps_executed, sc->on_step_ctx);
                 }
-                if (!detbus_sim_is_failed(sc->sim)) {
-                    (void)detbus_checker_verify_all(detbus_sim_checker(sc->sim));
+                if (!causim_sim_is_failed(sc->sim)) {
+                    (void)causim_checker_verify_all(causim_sim_checker(sc->sim));
                 }
                 continue;
             }
-            return (detbus_status_t)rc;
+            return (causim_status_t)rc;
         }
     }
-    return detbus_sim_is_failed(sc->sim) ? detbus_sim_result(sc->sim).status : DETBUS_OK;
+    return causim_sim_is_failed(sc->sim) ? causim_sim_result(sc->sim).status : CAUSIM_OK;
 }
 
-detbus_status_t detbus_scenario_run_script(detbus_scenario_t *sc,
+causim_status_t causim_scenario_run_script(causim_scenario_t *sc,
                                            const uint32_t *action_ids,
                                            size_t count) {
     if (!sc || !sc->sim || (!action_ids && count > 0U)) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     for (size_t i = 0U; i < count; ++i) {
-        detbus_status_t st = scenario_execute_action(sc, action_ids[i]);
-        if (st != DETBUS_OK) {
+        causim_status_t st = scenario_execute_action(sc, action_ids[i]);
+        if (st != CAUSIM_OK) {
             return st;
         }
     }
-    return detbus_sim_is_failed(sc->sim) ? detbus_sim_result(sc->sim).status : DETBUS_OK;
+    return causim_sim_is_failed(sc->sim) ? causim_sim_result(sc->sim).status : CAUSIM_OK;
 }
 
-detbus_status_t detbus_script_parse_csv(const char *csv,
+causim_status_t causim_script_parse_csv(const char *csv,
                                         uint32_t *out_ids, size_t max_ids,
                                         size_t *out_count) {
     if (!csv || !out_ids || !out_count) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     size_t n = 0U;
     const char *p = csv;
@@ -345,27 +345,27 @@ detbus_status_t detbus_script_parse_csv(const char *csv,
             break;
         }
         if (!isdigit((unsigned char)*p)) {
-            return DETBUS_ERR_INVALID_ARG;
+            return CAUSIM_ERR_INVALID_ARG;
         }
         unsigned long val = 0UL;
         while (isdigit((unsigned char)*p)) {
             unsigned long d = (unsigned long)(*p - '0');
             if (val > (0xFFFFFFFFUL - d) / 10UL) {
-                return DETBUS_ERR_INVALID_ARG;
+                return CAUSIM_ERR_INVALID_ARG;
             }
             val = val * 10UL + d;
             ++p;
         }
         if (*p != '\0' && *p != ',' && *p != ' ' && *p != '\t' && *p != ']') {
-            return DETBUS_ERR_INVALID_ARG;
+            return CAUSIM_ERR_INVALID_ARG;
         }
         if (n >= max_ids) {
-            return DETBUS_ERR_LIMIT;
+            return CAUSIM_ERR_LIMIT;
         }
         out_ids[n++] = (uint32_t)val;
     }
     *out_count = n;
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }
 
 /* ============================================================================
@@ -376,16 +376,16 @@ static bool shrink_budget_allows(size_t trials, size_t max_trials) {
     return (max_trials == 0U) || (trials < max_trials);
 }
 
-detbus_status_t detbus_shrink_action_script(const uint32_t *initial_script,
+causim_status_t causim_shrink_action_script(const uint32_t *initial_script,
                                             size_t initial_len,
-                                            detbus_script_fails_fn fails_fn,
+                                            causim_script_fails_fn fails_fn,
                                             void *ctx,
                                             size_t max_trials,
                                             uint32_t *out_script,
                                             size_t *out_len,
-                                            detbus_shrink_stats_t *out_stats) {
+                                            causim_shrink_stats_t *out_stats) {
     if (!initial_script || initial_len == 0U || !fails_fn || !out_script || !out_len) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
 
     uint32_t *cur = (uint32_t *)malloc(initial_len * sizeof(uint32_t));
@@ -393,7 +393,7 @@ detbus_status_t detbus_shrink_action_script(const uint32_t *initial_script,
     if (!cur || !cand) {
         free(cur);
         free(cand);
-        return DETBUS_ERR_NO_MEM;
+        return CAUSIM_ERR_NO_MEM;
     }
 
     memcpy(cur, initial_script, initial_len * sizeof(uint32_t));
@@ -405,7 +405,7 @@ detbus_status_t detbus_shrink_action_script(const uint32_t *initial_script,
     if (!fails_fn(cur, cur_len, ctx)) {
         free(cur);
         free(cand);
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
 
     /* Try empty script first (edge case: failure does not require any action) */
@@ -496,7 +496,7 @@ detbus_status_t detbus_shrink_action_script(const uint32_t *initial_script,
 
     free(cur);
     free(cand);
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }
 
 static size_t popcount_u64(uint64_t x) {
@@ -508,14 +508,14 @@ static size_t popcount_u64(uint64_t x) {
     return c;
 }
 
-detbus_status_t detbus_shrink_mask64(uint64_t initial_mask,
-                                     detbus_mask64_fails_fn fails_fn,
+causim_status_t causim_shrink_mask64(uint64_t initial_mask,
+                                     causim_mask64_fails_fn fails_fn,
                                      void *ctx,
                                      size_t max_trials,
                                      uint64_t *out_mask,
-                                     detbus_shrink_stats_t *out_stats) {
+                                     causim_shrink_stats_t *out_stats) {
     if (!fails_fn || !out_mask) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
 
     size_t initial_bits = popcount_u64(initial_mask);
@@ -523,7 +523,7 @@ detbus_status_t detbus_shrink_mask64(uint64_t initial_mask,
 
     trials++;
     if (!fails_fn(initial_mask, ctx)) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
 
     uint64_t cur = initial_mask;
@@ -626,7 +626,7 @@ detbus_status_t detbus_shrink_mask64(uint64_t initial_mask,
         out_stats->final_len = popcount_u64(cur);
         out_stats->trials = trials;
     }
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }
 
 /* ============================================================================
@@ -654,40 +654,40 @@ static void write_json_str(FILE *fp, const char *s) {
     fputc('"', fp);
 }
 
-int detbus_report_export_json(const detbus_sim_t *sim,
-                              const detbus_scenario_t *sc,
+int causim_report_export_json(const causim_sim_t *sim,
+                              const causim_scenario_t *sc,
                               const char *json_path) {
     if (!sim || !json_path || !json_path[0]) {
-        return DETBUS_ERR_INVALID_ARG;
+        return CAUSIM_ERR_INVALID_ARG;
     }
     FILE *fp = fopen(json_path, "w");
     if (!fp) {
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
 
-    detbus_run_result_t res = detbus_sim_result((detbus_sim_t *)sim);
-    bool passed = (res.status == DETBUS_OK);
+    causim_run_result_t res = causim_sim_result((causim_sim_t *)sim);
+    bool passed = (res.status == CAUSIM_OK);
 
     fputs("{\n", fp);
-    fputs("  \"schema\": \"detbus.report.v1\",\n", fp);
+    fputs("  \"schema\": \"causim.report.v1\",\n", fp);
     fprintf(fp, "  \"seed\": %llu,\n", (unsigned long long)res.seed);
     fprintf(fp, "  \"passed\": %s,\n", passed ? "true" : "false");
-    fprintf(fp, "  \"status\": \"%s\",\n", detbus_status_str(res.status));
+    fprintf(fp, "  \"status\": \"%s\",\n", causim_status_str(res.status));
     fputs("  \"reason\": ", fp);
     write_json_str(fp, res.reason[0] ? res.reason : (passed ? "PASS" : "FAILED"));
     fprintf(fp, ",\n  \"sim_steps\": %llu,\n", (unsigned long long)res.steps);
     fprintf(fp, "  \"now_ns\": %llu,\n", (unsigned long long)res.now_ns);
 
     /* Agent health table */
-    size_t n_agents = detbus_sim_agent_count(sim);
+    size_t n_agents = causim_sim_agent_count(sim);
     fputs("  \"agents\": [\n", fp);
     for (size_t a = 0U; a < n_agents; ++a) {
         fprintf(fp, "    {\"id\": %zu, \"name\": ", a);
-        write_json_str(fp, detbus_sim_agent_name(sim, (detbus_agent_id_t)a));
+        write_json_str(fp, causim_sim_agent_name(sim, (causim_agent_id_t)a));
         fputs(", \"domain\": ", fp);
-        write_json_str(fp, detbus_sim_agent_domain(sim, (detbus_agent_id_t)a));
+        write_json_str(fp, causim_sim_agent_domain(sim, (causim_agent_id_t)a));
         fprintf(fp, ", \"health\": \"%s\"}%s\n",
-                detbus_health_str(detbus_sim_get_agent_health(sim, (detbus_agent_id_t)a)),
+                causim_health_str(causim_sim_get_agent_health(sim, (causim_agent_id_t)a)),
                 (a + 1U < n_agents) ? "," : "");
     }
     fputs("  ]", fp);
@@ -703,7 +703,7 @@ int detbus_report_export_json(const detbus_sim_t *sim,
 
         fputs("    \"actions\": [\n", fp);
         for (size_t i = 0U; i < sc->action_count; ++i) {
-            const detbus_scenario_action_t *a = &sc->actions[i];
+            const causim_scenario_action_t *a = &sc->actions[i];
             fprintf(fp, "      {\"id\": %zu, \"name\": ", i);
             write_json_str(fp, a->name);
             fprintf(fp, ", \"weight\": %u, \"is_fault\": %s, \"count\": %llu}%s\n",
@@ -715,7 +715,7 @@ int detbus_report_export_json(const detbus_sim_t *sim,
 
         fputs("    \"fault_gates\": [\n", fp);
         for (size_t i = 0U; i < sc->gate_count; ++i) {
-            const detbus_fault_gate_t *g = sc->gates[i];
+            const causim_fault_gate_t *g = sc->gates[i];
             fputs("      {\"name\": ", fp);
             write_json_str(fp, g->name);
             fprintf(fp, ", \"calls\": %llu, \"hits\": %llu, \"fired_mask64\": \"0x%llx\"}%s\n",
@@ -734,7 +734,7 @@ int detbus_report_export_json(const detbus_sim_t *sim,
 
         fputs("    \"history\": [\n", fp);
         for (size_t i = 0U; i < sc->history_count; ++i) {
-            const detbus_scenario_record_t *r = &sc->history[i];
+            const causim_scenario_record_t *r = &sc->history[i];
             const char *aname = (r->action_id < sc->action_count)
                                     ? sc->actions[r->action_id].name
                                     : "unknown";
@@ -753,7 +753,7 @@ int detbus_report_export_json(const detbus_sim_t *sim,
     fputs("}\n", fp);
 
     if (fclose(fp) != 0) {
-        return DETBUS_ERR_IO;
+        return CAUSIM_ERR_IO;
     }
-    return DETBUS_OK;
+    return CAUSIM_OK;
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate a standalone interactive HTML/SVG SoC IP Topology Fault Propagation Replayer
-from a detbus Perfetto JSON trace and a declarative topology JSON file."""
+from a causim Perfetto JSON trace and a declarative topology JSON file."""
 
 import argparse
 import json
@@ -13,7 +13,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>__TITLE__ — deterministic-bus RAS Visualizer</title>
+<title>__TITLE__ — causim RAS Visualizer</title>
 <style>
   :root {
     --bg: #0d1117;
@@ -176,7 +176,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <h1>__TITLE__ <span style="color:#8b949e;font-weight:400;">(deterministic-bus RAS Visualizer)</span></h1>
+  <h1>__TITLE__ <span style="color:#8b949e;font-weight:400;">(causim RAS Visualizer)</span></h1>
   <div class="meta-badges" id="metaBadges"></div>
 </header>
 <div class="reason-bar" id="reasonBar"></div>
@@ -456,7 +456,7 @@ renderAt(curIdx);
 
 def extract_timeline(trace_data: dict) -> dict:
     raw_events = trace_data.get("traceEvents", [])
-    meta = trace_data.get("detbusMeta", {})
+    meta = trace_data.get("causimMeta", {})
     pid_to_agent = {}
     for ev in raw_events:
         if ev.get("ph") == "M" and ev.get("name") == "process_name":
@@ -498,10 +498,10 @@ def extract_timeline(trace_data: dict) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Generate interactive HTML/SVG RAS IP topology visualizer from detbus trace"
+        description="Generate interactive HTML/SVG RAS IP topology visualizer from causim trace"
     )
     parser.add_argument("--topology", required=True, help="Path to soc_topology.json")
-    parser.add_argument("--trace", required=True, help="Path to Perfetto JSON trace from detbus")
+    parser.add_argument("--trace", required=True, help="Path to Perfetto JSON trace from causim")
     parser.add_argument("--out", required=True, help="Output standalone HTML path")
     args = parser.parse_args()
 
@@ -520,7 +520,7 @@ def main() -> int:
     out_path = Path(args.out)
     out_path.write_text(html, encoding="utf-8")
     print(
-        f"[detbus ras_viz] wrote {out_path} "
+        f"[causim ras_viz] wrote {out_path} "
         f"(nodes={len(topo.get('nodes', []))}, events={len(compact['events'])})"
     )
     return 0

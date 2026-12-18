@@ -1,23 +1,23 @@
-# deterministic-bus (`detbus`)
+# Causim
 
-[![CI](https://github.com/CharXL/deterministic-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/CharXL/deterministic-bus/actions/workflows/ci.yml)
+[![CI](https://github.com/CharXL/causim/actions/workflows/ci.yml/badge.svg)](https://github.com/CharXL/causim/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**`deterministic-bus`** (library & C API prefix: **`detbus`**) is a zero-dependency, pure **C11** Deterministic Simulation Testing (DST) chaos bus, hardware fault injector, invariant checker, and causal trace engine for **Host Driver ↔ Device Firmware** control planes and **multi-IP SoC RAS** fault propagation.
+**Causim** (`libcausim`, C API prefix: `causim_`) is a zero-dependency, pure **C11** Deterministic Simulation Testing (DST) framework for embedded firmware, drivers, and system software — combining a discrete-event virtual clock, weighted scenario fuzzer, deterministic fault gates, reusable verification oracles, weak-memory/DMA virtual bus, Delta-Debugging shrinker, and Perfetto causal traces.
 
-Rather than re-implementing fake RTOS headers, `deterministic-bus` delegates real OS and ISA execution to **Zephyr `native_sim`** and **QEMU** while providing the adversarial hardware layer they lack: **weak-memory store buffers, non-coherent DMA cache modeling, deterministic IRQ drops/storms, multi-IP fault propagation, parallel seed fuzzing, and Perfetto causal timelines**.
+Rather than re-implementing fake RTOS headers, **Causim** delegates real OS and ISA execution to **Zephyr `native_sim`** and **QEMU** while providing the adversarial simulation & verification layer they lack: **declarative chaos scenarios, fault injection gates, cross-service liveness & memory oracles, weak-memory store buffers, non-coherent DMA cache modeling, deterministic IRQ drops/storms, parallel seed fuzzing, automatic minimal-repro shrinking, and Perfetto causal timelines**.
 
-- **New to `detbus` or writing tests (Human / AI)?** Read the single-file [**User & AI Test Authoring Guide (`docs/USER_GUIDE.md`)**](docs/USER_GUIDE.md) — copy-paste templates for `native_sim`, QEMU Co-Sim, all 5 bricks, fault gates, and `seed_runner.py`.
+- **New to `causim` or writing tests (Human / AI)?** Read the single-file [**User & AI Test Authoring Guide (`docs/USER_GUIDE.md`)**](docs/USER_GUIDE.md) — copy-paste templates for `native_sim`, QEMU Co-Sim, all 5 bricks, fault gates, and `seed_runner.py`.
 - See [`docs/PLAN.md`](docs/PLAN.md) for the full architecture and roadmap.
 
 ## Architecture (v0.4): One OS-Agnostic Core, Scenario & Bricks Layer, Three Backends
 
 | Component | Path | Purpose |
 |---|---|---|
-| **`libdetbus` Core** | `include/detbus/`, `src/` | Pure ISO C11 PRNG, `vbus` (weak memory & 64B non-coherent cache), `virq` (delay/drop/storm + external sink), `checker` (invariants/FSM/liveness), `trace` (Perfetto JSON), and External-Clock Driven API (`detbus_sim_step_to_ns`) |
-| **Scenario & Bricks Layer** | `include/detbus/{scenario,bricks}.h`, `src/{scenario,bricks}/` | Declarative weighted action scheduler (`detbus_scenario`), replayable scripts, deterministic `detbus_fault_gate`, 5 reusable oracles (`pair_tracker`, `ring_oracle`, `pool_oracle`, `poison/canary`, `liveness_oracle`), and structured `detbus.report.v1` JSON failure reports |
-| **Backend 1: Standalone Fibers** | `src/kernel/ctx_x86_64.S` | Fast in-process x86_64 fiber scheduler for pure-C protocol fuzzing & built-in bug zoos (disable with `-DDETBUS_ENABLE_FIBERS=OFF` on non-x86_64 hosts) |
-| **Backend 2: Zephyr `native_sim`** | `backends/zephyr_nsi/` | Standard Zephyr module (`module.yml`, `Kconfig`, `CMakeLists.txt`) bridging `libdetbus` directly into `nsi_hw_scheduler` (`NSI_HW_EVENT`) and `hw_irq_ctrl_set_irq` — **100% real upstream Zephyr, zero fake OS headers** |
+| **`libcausim` Core** | `include/causim/`, `src/` | Pure ISO C11 PRNG, `vbus` (weak memory & 64B non-coherent cache), `virq` (delay/drop/storm + external sink), `checker` (invariants/FSM/liveness), `trace` (Perfetto JSON), and External-Clock Driven API (`causim_sim_step_to_ns`) |
+| **Scenario & Bricks Layer** | `include/causim/{scenario,bricks}.h`, `src/{scenario,bricks}/` | Declarative weighted action scheduler (`causim_scenario`), replayable scripts, deterministic `causim_fault_gate`, 5 reusable oracles (`pair_tracker`, `ring_oracle`, `pool_oracle`, `poison/canary`, `liveness_oracle`), and structured `causim.report.v1` JSON failure reports |
+| **Backend 1: Standalone Fibers** | `src/kernel/ctx_x86_64.S` | Fast in-process x86_64 fiber scheduler for pure-C protocol fuzzing & built-in bug zoos (disable with `-DCAUSIM_ENABLE_FIBERS=OFF` on non-x86_64 hosts) |
+| **Backend 2: Zephyr `native_sim`** | `backends/zephyr_nsi/` | Standard Zephyr module (`module.yml`, `Kconfig`, `CMakeLists.txt`) bridging `libcausim` directly into `nsi_hw_scheduler` (`NSI_HW_EVENT`) and `hw_irq_ctrl_set_irq` — **100% real upstream Zephyr, zero fake OS headers** |
 | **Backend 3: QEMU / External Co-Sim** | `backends/qemu_cosim/` | Fixed 72-byte binary lockstep RPC over `AF_UNIX` (`STEP`, `MMIO`, `SHM`, `BARRIER`, `DMA_FLUSH/INV`, synchronous `IRQ` delivery) + **zero-copy `mmap`/`SCM_RIGHTS` shared-memory arena** for QEMU (`-icount`), Renode, or custom C-models |
 | **Tools** | `tools/` | `seed_runner.py` (parallel fuzzing + `--trace-on-fail` / `--report-on-fail`), `shrink_runner.py` (process-isolated Delta-Debugging action-script shrinker), `qemu_qmp.py` (QMP snapshot/fast-reset controller), and `ras_viz.py` (interactive offline HTML/SVG SoC topology replayer) |
 
@@ -29,7 +29,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-*(Enable `-DDETBUS_ENABLE_SANITIZERS=ON` for ASan/UBSan, or `-DDETBUS_ENABLE_FIBERS=OFF` for architecture-independent external-clock-only builds.)*
+*(Enable `-DCAUSIM_ENABLE_SANITIZERS=ON` for ASan/UBSan, or `-DCAUSIM_ENABLE_FIBERS=OFF` for architecture-independent external-clock-only builds.)*
 
 ### 1. Driver ↔ Firmware Ring Bug Zoo (5 Classic Concurrency Bugs)
 
@@ -77,12 +77,12 @@ python3 tools/ras_viz.py \
 
 ### 4. Integrating with Real Zephyr `native_sim`
 
-Pass `backends/zephyr_nsi` as a Zephyr extra module and enable `CONFIG_DETBUS_NSI=y`:
+Pass `backends/zephyr_nsi` as a Zephyr extra module and enable `CONFIG_CAUSIM_NSI=y`:
 
 ```bash
 west build -b native_sim/native/64 path/to/your_app -- \
-  -DZEPHYR_EXTRA_MODULES=/path/to/deterministic-bus/backends/zephyr_nsi \
-  -DCONFIG_DETBUS_NSI=y
+  -DZEPHYR_EXTRA_MODULES=/path/to/causim/backends/zephyr_nsi \
+  -DCONFIG_CAUSIM_NSI=y
 
 # Fuzz the real Zephyr native_sim binary in parallel (1 seed per isolated process)
 python3 tools/seed_runner.py --bin ./build/zephyr/zephyr.exe --native-sim \

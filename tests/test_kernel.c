@@ -1,4 +1,4 @@
-#include "detbus/detbus.h"
+#include "causim/causim.h"
 #include "test_common.h"
 
 #include <stdio.h>
@@ -10,50 +10,50 @@ typedef struct det_ctx {
     uint32_t count_b;
 } det_ctx_t;
 
-static void worker_a(detbus_sim_t *sim, void *arg) {
+static void worker_a(causim_sim_t *sim, void *arg) {
     det_ctx_t *c = (det_ctx_t *)arg;
     for (uint32_t i = 0; i < 20U; ++i) {
         c->hash = c->hash * 1315423911ULL + (i + 1U);
         c->count_a++;
-        detbus_sim_sleep_ns(sim, 10U + detbus_prng_range(detbus_sim_prng(sim), 30U));
-        detbus_sim_mark_progress(sim);
+        causim_sim_sleep_ns(sim, 10U + causim_prng_range(causim_sim_prng(sim), 30U));
+        causim_sim_mark_progress(sim);
     }
 }
 
-static void worker_b(detbus_sim_t *sim, void *arg) {
+static void worker_b(causim_sim_t *sim, void *arg) {
     det_ctx_t *c = (det_ctx_t *)arg;
     for (uint32_t i = 0; i < 20U; ++i) {
         c->hash = c->hash * 2654435761ULL + (i + 100U);
         c->count_b++;
-        detbus_sim_yield(sim);
-        detbus_sim_mark_progress(sim);
+        causim_sim_yield(sim);
+        causim_sim_mark_progress(sim);
     }
 }
 
 static uint64_t run_det_once(uint64_t seed, uint64_t *out_steps, uint64_t *out_ns) {
-    detbus_config_t cfg = detbus_config_default();
-    detbus_sim_t *sim = detbus_sim_create(seed, &cfg);
+    causim_config_t cfg = causim_config_default();
+    causim_sim_t *sim = causim_sim_create(seed, &cfg);
     TEST_CHECK(sim != NULL);
 
     det_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
 
-    TEST_CHECK(detbus_sim_spawn(sim, "A", DETBUS_AGENT_HOST, worker_a, &ctx, 0U) >= 0);
-    TEST_CHECK(detbus_sim_spawn(sim, "B", DETBUS_AGENT_DEVICE, worker_b, &ctx, 0U) >= 0);
+    TEST_CHECK(causim_sim_spawn(sim, "A", CAUSIM_AGENT_HOST, worker_a, &ctx, 0U) >= 0);
+    TEST_CHECK(causim_sim_spawn(sim, "B", CAUSIM_AGENT_DEVICE, worker_b, &ctx, 0U) >= 0);
 
-    detbus_run_result_t res = detbus_sim_run(sim);
-    TEST_CHECK(res.status == DETBUS_OK);
+    causim_run_result_t res = causim_sim_run(sim);
+    TEST_CHECK(res.status == CAUSIM_OK);
     TEST_CHECK(ctx.count_a == 20U && ctx.count_b == 20U);
 
     *out_steps = res.steps;
     *out_ns = res.now_ns;
-    detbus_sim_destroy(sim);
+    causim_sim_destroy(sim);
     return ctx.hash;
 }
 
-static void deadlock_worker(detbus_sim_t *sim, void *arg) {
-    detbus_event_t *ev = (detbus_event_t *)arg;
-    (void)detbus_sim_wait_event(sim, ev, 0U);
+static void deadlock_worker(causim_sim_t *sim, void *arg) {
+    causim_event_t *ev = (causim_event_t *)arg;
+    (void)causim_sim_wait_event(sim, ev, 0U);
 }
 
 static void test_determinism(void) {
@@ -68,40 +68,40 @@ static void test_determinism(void) {
 }
 
 static void test_hard_deadlock(void) {
-    detbus_config_t cfg = detbus_config_default();
-    detbus_sim_t *sim = detbus_sim_create(7U, &cfg);
+    causim_config_t cfg = causim_config_default();
+    causim_sim_t *sim = causim_sim_create(7U, &cfg);
     TEST_CHECK(sim != NULL);
 
-    detbus_event_t ev;
-    detbus_event_init(&ev);
+    causim_event_t ev;
+    causim_event_init(&ev);
 
-    TEST_CHECK(detbus_sim_spawn(sim, "stuck", DETBUS_AGENT_HOST, deadlock_worker, &ev, 0U) >= 0);
-    detbus_run_result_t res = detbus_sim_run(sim);
-    TEST_CHECK(res.status == DETBUS_ERR_DEADLOCK);
+    TEST_CHECK(causim_sim_spawn(sim, "stuck", CAUSIM_AGENT_HOST, deadlock_worker, &ev, 0U) >= 0);
+    causim_run_result_t res = causim_sim_run(sim);
+    TEST_CHECK(res.status == CAUSIM_ERR_DEADLOCK);
 
-    detbus_sim_destroy(sim);
+    causim_sim_destroy(sim);
 }
 
-static void timeout_worker(detbus_sim_t *sim, void *arg) {
-    detbus_event_t *ev = (detbus_event_t *)arg;
-    bool got = detbus_sim_wait_event(sim, ev, 500U);
+static void timeout_worker(causim_sim_t *sim, void *arg) {
+    causim_event_t *ev = (causim_event_t *)arg;
+    bool got = causim_sim_wait_event(sim, ev, 500U);
     TEST_CHECK(!got);
-    TEST_CHECK(detbus_sim_now_ns(sim) >= 500U);
+    TEST_CHECK(causim_sim_now_ns(sim) >= 500U);
 }
 
 static void test_event_timeout(void) {
-    detbus_config_t cfg = detbus_config_default();
-    detbus_sim_t *sim = detbus_sim_create(11U, &cfg);
+    causim_config_t cfg = causim_config_default();
+    causim_sim_t *sim = causim_sim_create(11U, &cfg);
     TEST_CHECK(sim != NULL);
 
-    detbus_event_t ev;
-    detbus_event_init(&ev);
+    causim_event_t ev;
+    causim_event_init(&ev);
 
-    TEST_CHECK(detbus_sim_spawn(sim, "waiter", DETBUS_AGENT_HOST, timeout_worker, &ev, 0U) >= 0);
-    detbus_run_result_t res = detbus_sim_run(sim);
-    TEST_CHECK(res.status == DETBUS_OK);
+    TEST_CHECK(causim_sim_spawn(sim, "waiter", CAUSIM_AGENT_HOST, timeout_worker, &ev, 0U) >= 0);
+    causim_run_result_t res = causim_sim_run(sim);
+    TEST_CHECK(res.status == CAUSIM_OK);
 
-    detbus_sim_destroy(sim);
+    causim_sim_destroy(sim);
 }
 
 int main(void) {

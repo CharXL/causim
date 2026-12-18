@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QEMU QMP Snapshot & Fast-Reset Controller for deterministic-bus Co-Sim.
+"""QEMU QMP Snapshot & Fast-Reset Controller for causim Co-Sim.
 
 Allows booting a target-ISA QEMU guest (e.g. ARM64 qemu_cortex_a53 or custom
 SoC machine) ONCE to Ready state, saving a VM snapshot (`savevm`), and then
@@ -160,12 +160,12 @@ class QemuSnapshotSession:
         )
         self.qmp.connect(wait_timeout=self.startup_timeout)
 
-    def snapshot_save(self, tag: str = "detbus_ready") -> None:
+    def snapshot_save(self, tag: str = "causim_ready") -> None:
         self.qmp.stop()
         self.qmp.savevm(tag)
         self.qmp.cont()
 
-    def snapshot_restore(self, tag: str = "detbus_ready") -> None:
+    def snapshot_restore(self, tag: str = "causim_ready") -> None:
         self.qmp.stop()
         self.qmp.loadvm(tag)
         self.qmp.cont()
@@ -204,7 +204,7 @@ class QemuSnapshotSession:
 
 def _run_self_test() -> int:
     """Offline mock-QMP protocol test verifying handshake, async events, and savevm/loadvm."""
-    with tempfile.TemporaryDirectory(prefix="detbus_qmp_test_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="causim_qmp_test_") as tmp:
         sock_path = os.path.join(tmp, "qmp.sock")
         seen_cmds: list[str] = []
 
@@ -267,7 +267,7 @@ def _run_self_test() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="QEMU QMP Snapshot & Reset Controller for detbus")
+    parser = argparse.ArgumentParser(description="QEMU QMP Snapshot & Reset Controller for causim")
     parser.add_argument("--self-test", action="store_true", help="Run offline mock QMP self-test")
     parser.add_argument("--qmp-sock", default="", help="Attach to an existing QMP Unix socket")
     parser.add_argument(
@@ -276,7 +276,7 @@ def main() -> int:
         default="status",
         help="QMP action to run when --qmp-sock is provided",
     )
-    parser.add_argument("--tag", default="detbus_ready", help="Snapshot tag for savevm/loadvm")
+    parser.add_argument("--tag", default="causim_ready", help="Snapshot tag for savevm/loadvm")
     args = parser.parse_args()
 
     if args.self_test:

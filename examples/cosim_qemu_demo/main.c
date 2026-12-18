@@ -3,7 +3,7 @@
  *
  * Lockstep Co-Sim Demo (QEMU / External Emulator Backend):
  * Demonstrates a separate Guest Emulator process speaking the binary
- * detbus_cosim wire protocol over AF_UNIX to a detbus Host/Bus Chaos Engine.
+ * causim_cosim wire protocol over AF_UNIX to a causim Host/Bus Chaos Engine.
  *
  * Modes:
  *   --mode clean            Proper wmb() + DMA flush + timeout recovery on IRQ drop
@@ -13,7 +13,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 
-#include "detbus_cosim.h"
+#include "causim_cosim.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,7 +50,7 @@ typedef struct host_dev_state {
     uint32_t expected_seq;
 } host_dev_state_t;
 
-static uint32_t host_mmio_read(detbus_sim_t *sim, uint64_t offset, void *ctx) {
+static uint32_t host_mmio_read(causim_sim_t *sim, uint64_t offset, void *ctx) {
     (void)sim;
     host_dev_state_t *st = (host_dev_state_t *)ctx;
     if (offset == REG_COMPLETED) {
@@ -59,20 +59,20 @@ static uint32_t host_mmio_read(detbus_sim_t *sim, uint64_t offset, void *ctx) {
     return 0U;
 }
 
-static void host_mmio_write(detbus_sim_t *sim, uint64_t offset, uint32_t val, void *ctx) {
+static void host_mmio_write(causim_sim_t *sim, uint64_t offset, uint32_t val, void *ctx) {
     host_dev_state_t *st = (host_dev_state_t *)ctx;
     if (offset != REG_DOORBELL) {
         return;
     }
 
-    detbus_vbus_t *bus = detbus_sim_vbus(sim);
+    causim_vbus_t *bus = causim_sim_vbus(sim);
     uint64_t desc_addr = DEMO_SHM_BASE + (uint64_t)(val % 32U) * 64ULL;
 
     /* Host DMA engine invalidates its cache and reads the descriptor written by guest. */
-    detbus_vbus_dma_inv(bus, DETBUS_AGENT_HOST, desc_addr, sizeof(demo_desc_t));
+    causim_vbus_dma_inv(bus, CAUSIM_AGENT_HOST, desc_addr, sizeof(demo_desc_t));
     demo_desc_t d;
     memset(&d, 0, sizeof(d));
-    detbus_vbus_shm_read(bus, DETBUS_AGENT_HOST, desc_addr, &d, sizeof(d));
+    causim_vbus_shm_read(bus, CAUSIM_AGENT_HOST, desc_addr, &d, sizeof(d));
 
     uint32_t want_seq = st->expected_seq;
     uint32_t want_magic = 0xCAFE0000U | want_seq;
@@ -81,7 +81,7 @@ static void host_mmio_write(detbus_sim_t *sim, uint64_t offset, uint32_t val, vo
 
     if (d.seq != want_seq || d.magic != want_magic ||
         d.payload != want_payload || d.checksum != want_csum) {
-        detbus_sim_fail(sim, DETBUS_ERR_INVARIANT,
+        causim_sim_fail(sim, CAUSIM_ERR_INVARIANT,
                         "Host DMA saw stale/corrupt descriptor on doorbell %u "
                         "(got seq=%u magic=0x%x, expected seq=%u magic=0x%x)",
                         val, d.seq, d.magic, want_seq, want_magic);
@@ -90,8 +90,8 @@ static void host_mmio_write(detbus_sim_t *sim, uint64_t offset, uint32_t val, vo
 
     st->expected_seq++;
     st->completed++;
-    detbus_sim_mark_progress(sim);
-    detbus_virq_raise(detbus_sim_virq(sim), DEMO_IRQ_DONE);
+    causim_sim_mark_progress(sim);
+    causim_virq_raise(causim_sim_virq(sim), DEMO_IRQ_DONE);
 }
 
 typedef struct guest_irq_state {
@@ -107,16 +107,16 @@ static void guest_on_irq(uint32_t vector, uint64_t sim_time_ns, void *ctx) {
 }
 
 static int run_guest_emulator(int fd, demo_mode_t mode) {
-    detbus_cosim_client_t cli;
-    if (detbus_cosim_client_init(&cli, fd, true) != DETBUS_OK) {
+    causim_cosim_client_t cli;
+    if (causim_cosim_client_init(&cli, fd, true) != CAUSIM_OK) {
         return 1;
     }
     guest_irq_state_t gst = {0};
-    detbus_cosim_client_set_irq_cb(&cli, guest_on_irq, &gst);
+    causim_cosim_client_set_irq_cb(&cli, guest_on_irq, &gst);
 
     uint64_t seed = 0U;
-    if (detbus_cosim_client_hello(&cli, &seed) != DETBUS_OK) {
-        detbus_cosim_client_close(&cli);
+    if (causim_cosim_client_hello(&cli, &seed) != CAUSIM_OK) {
+        causim_cosim_client_close(&cli);
         return 1;
     }
 
@@ -129,27 +129,27 @@ static int run_guest_emulator(int fd, demo_mode_t mode) {
         d.checksum = d.seq ^ d.magic ^ d.payload;
 
         uint64_t desc_addr = DEMO_SHM_BASE + (uint64_t)(seq % 32U) * 64ULL;
-        int rc = detbus_cosim_client_shm_write(&cli, DETBUS_AGENT_DEVICE,
+        int rc = causim_cosim_client_shm_write(&cli, CAUSIM_AGENT_DEVICE,
                                                desc_addr, &d, sizeof(d));
-        if (rc != DETBUS_OK) {
+        if (rc != CAUSIM_OK) {
             break;
         }
 
         if (mode != MODE_BUG_MISSING_WMB) {
-            rc = detbus_cosim_client_barrier(&cli, DETBUS_AGENT_DEVICE, DETBUS_COSIM_BARRIER_WMB);
-            if (rc != DETBUS_OK) {
+            rc = causim_cosim_client_barrier(&cli, CAUSIM_AGENT_DEVICE, CAUSIM_COSIM_BARRIER_WMB);
+            if (rc != CAUSIM_OK) {
                 break;
             }
-            rc = detbus_cosim_client_dma_flush(&cli, DETBUS_AGENT_DEVICE, desc_addr, sizeof(d));
-            if (rc != DETBUS_OK) {
+            rc = causim_cosim_client_dma_flush(&cli, CAUSIM_AGENT_DEVICE, desc_addr, sizeof(d));
+            if (rc != CAUSIM_OK) {
                 break;
             }
         }
 
         uint32_t prev_irqs = gst.irqs_seen;
-        rc = detbus_cosim_client_mmio_write(&cli, DETBUS_AGENT_DEVICE,
+        rc = causim_cosim_client_mmio_write(&cli, CAUSIM_AGENT_DEVICE,
                                             DEMO_MMIO_BASE + REG_DOORBELL, 4U, seq);
-        if (rc != DETBUS_OK) {
+        if (rc != CAUSIM_OK) {
             break;
         }
 
@@ -157,8 +157,8 @@ static int run_guest_emulator(int fd, demo_mode_t mode) {
         bool done = false;
         for (uint32_t poll = 0U; poll < 50U; ++poll) {
             guest_time_ns += 100U;
-            rc = detbus_cosim_client_step(&cli, guest_time_ns, NULL);
-            if (rc != DETBUS_OK) {
+            rc = causim_cosim_client_step(&cli, guest_time_ns, NULL);
+            if (rc != CAUSIM_OK) {
                 done = true;
                 break;
             }
@@ -169,9 +169,9 @@ static int run_guest_emulator(int fd, demo_mode_t mode) {
             /* Clean firmware falls back to polling REG_COMPLETED after timeout if IRQ dropped. */
             if (mode == MODE_CLEAN && poll >= 8U) {
                 uint64_t comp = 0U;
-                rc = detbus_cosim_client_mmio_read(&cli, DETBUS_AGENT_DEVICE,
+                rc = causim_cosim_client_mmio_read(&cli, CAUSIM_AGENT_DEVICE,
                                                   DEMO_MMIO_BASE + REG_COMPLETED, 4U, &comp);
-                if (rc != DETBUS_OK || comp >= seq) {
+                if (rc != CAUSIM_OK || comp >= seq) {
                     done = true;
                     break;
                 }
@@ -181,7 +181,7 @@ static int run_guest_emulator(int fd, demo_mode_t mode) {
             /* Mode bug_irq_drop stalls until livelock/timeout check triggers. */
             for (uint32_t stall = 0U; stall < 400U; ++stall) {
                 guest_time_ns += 1000U;
-                if (detbus_cosim_client_step(&cli, guest_time_ns, NULL) != DETBUS_OK) {
+                if (causim_cosim_client_step(&cli, guest_time_ns, NULL) != CAUSIM_OK) {
                     break;
                 }
             }
@@ -189,18 +189,18 @@ static int run_guest_emulator(int fd, demo_mode_t mode) {
         }
     }
 
-    detbus_status_t final_st = DETBUS_OK;
-    (void)detbus_cosim_client_shutdown(&cli, &final_st);
-    detbus_cosim_client_close(&cli);
+    causim_status_t final_st = CAUSIM_OK;
+    (void)causim_cosim_client_shutdown(&cli, &final_st);
+    causim_cosim_client_close(&cli);
     return 0;
 }
 
-static detbus_run_result_t run_one_seed(uint64_t seed, demo_mode_t mode, const char *trace_path) {
+static causim_run_result_t run_one_seed(uint64_t seed, demo_mode_t mode, const char *trace_path) {
     int fds[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
-        detbus_run_result_t err;
+        causim_run_result_t err;
         memset(&err, 0, sizeof(err));
-        err.status = DETBUS_ERR_IO;
+        err.status = CAUSIM_ERR_IO;
         snprintf(err.reason, sizeof(err.reason), "socketpair failed");
         return err;
     }
@@ -212,47 +212,47 @@ static detbus_run_result_t run_one_seed(uint64_t seed, demo_mode_t mode, const c
     }
     close(fds[1]);
 
-    detbus_config_t cfg = detbus_config_default();
+    causim_config_t cfg = causim_config_default();
     cfg.max_steps = 5000U;
     cfg.livelock_step_limit = 300U;
     cfg.enable_store_buffer = true;
     cfg.enable_cache_model = true;
     cfg.store_drain_prob_ppm = 150000U;
 
-    detbus_sim_t *sim = detbus_sim_create(seed, &cfg);
+    causim_sim_t *sim = causim_sim_create(seed, &cfg);
     host_dev_state_t dev = { .completed = 0U, .expected_seq = 1U };
 
-    detbus_vbus_t *bus = detbus_sim_vbus(sim);
-    (void)detbus_vbus_register_mmio(bus, "PCIe_BAR0", DEMO_MMIO_BASE, DEMO_MMIO_SIZE,
+    causim_vbus_t *bus = causim_sim_vbus(sim);
+    (void)causim_vbus_register_mmio(bus, "PCIe_BAR0", DEMO_MMIO_BASE, DEMO_MMIO_SIZE,
                                     host_mmio_read, host_mmio_write, &dev);
-    (void)detbus_vbus_register_shm(bus, "DMA_RING", DEMO_SHM_BASE, DEMO_SHM_SIZE, false);
+    (void)causim_vbus_register_shm(bus, "DMA_RING", DEMO_SHM_BASE, DEMO_SHM_SIZE, false);
 
-    detbus_irq_fault_cfg_t irq_cfg = detbus_irq_fault_default();
+    causim_irq_fault_cfg_t irq_cfg = causim_irq_fault_default();
     irq_cfg.delay_min_ns = 30U;
     irq_cfg.delay_max_ns = 250U;
     irq_cfg.drop_prob_ppm = (mode == MODE_BUG_IRQ_DROP) ? 400000U : 250000U;
     irq_cfg.storm_prob_ppm = 150000U;
-    detbus_virq_set_fault_cfg(detbus_sim_virq(sim), &irq_cfg);
+    causim_virq_set_fault_cfg(causim_sim_virq(sim), &irq_cfg);
 
-    detbus_cosim_server_t srv;
-    (void)detbus_cosim_server_init(&srv, sim, fds[0], true);
-    detbus_run_result_t res = detbus_cosim_server_run(&srv);
-    detbus_cosim_server_close(&srv);
+    causim_cosim_server_t srv;
+    (void)causim_cosim_server_init(&srv, sim, fds[0], true);
+    causim_run_result_t res = causim_cosim_server_run(&srv);
+    causim_cosim_server_close(&srv);
 
     int wstatus = 0;
     (void)waitpid(pid, &wstatus, 0);
 
-    if (res.status == DETBUS_OK && dev.completed != DEMO_NUM_JOBS) {
-        detbus_sim_fail(sim, DETBUS_ERR_INVARIANT,
+    if (res.status == CAUSIM_OK && dev.completed != DEMO_NUM_JOBS) {
+        causim_sim_fail(sim, CAUSIM_ERR_INVARIANT,
                         "Incomplete jobs: %u / %u", dev.completed, DEMO_NUM_JOBS);
-        res = detbus_sim_result(sim);
+        res = causim_sim_result(sim);
     }
 
     if (trace_path && trace_path[0]) {
-        (void)detbus_trace_export_perfetto(detbus_sim_trace(sim), trace_path);
+        (void)causim_trace_export_perfetto(causim_sim_trace(sim), trace_path);
     }
 
-    detbus_sim_destroy(sim);
+    causim_sim_destroy(sim);
     return res;
 }
 
@@ -286,14 +286,14 @@ int main(int argc, char **argv) {
 
     for (uint64_t i = 0; i < fuzz; ++i) {
         uint64_t s = seed + i;
-        detbus_run_result_t res = run_one_seed(s, mode, (fuzz == 1U) ? trace_path : NULL);
-        if (res.status != DETBUS_OK) {
+        causim_run_result_t res = run_one_seed(s, mode, (fuzz == 1U) ? trace_path : NULL);
+        if (res.status != CAUSIM_OK) {
             if (trace_path && fuzz > 1U) {
                 (void)run_one_seed(s, mode, trace_path);
             }
             fprintf(stderr,
                     "[cosim_qemu_demo] FAIL seed=%llu status=%s now_ns=%llu reason=%s\n",
-                    (unsigned long long)res.seed, detbus_status_str(res.status),
+                    (unsigned long long)res.seed, causim_status_str(res.status),
                     (unsigned long long)res.now_ns, res.reason);
             return 1;
         }

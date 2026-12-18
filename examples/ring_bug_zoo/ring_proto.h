@@ -1,7 +1,7 @@
 #ifndef RING_PROTO_H
 #define RING_PROTO_H
 
-#include "detbus/detbus.h"
+#include "causim/causim.h"
 
 /* Virtual Memory Map */
 #define RING_MMIO_BASE   0x00001000ULL
@@ -78,7 +78,7 @@ typedef struct ring_zoo_ctx {
     uint32_t      fw_status;
     uint32_t      fw_epoch;
     bool          fw_reset_req;
-    detbus_event_t fw_wake_ev;
+    causim_event_t fw_wake_ev;
     int           dev_fsm_id;
 
     /* Host-side state */
@@ -90,8 +90,8 @@ typedef struct ring_zoo_ctx {
     uint32_t      drv_inflight_id[RING_SIZE];
     bool          drv_inflight_busy[RING_SIZE];
     bool          drv_quiesced;
-    detbus_event_t drv_cq_ev;
-    detbus_event_t drv_reset_done_ev;
+    causim_event_t drv_cq_ev;
+    causim_event_t drv_reset_done_ev;
 } ring_zoo_ctx_t;
 
 static inline uint32_t ring_calc_crc(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
@@ -105,11 +105,11 @@ static inline uint32_t ring_calc_crc(uint32_t a, uint32_t b, uint32_t c, uint32_
 const char *ring_bug_mode_name(ring_bug_mode_t mode);
 
 /* Setup & run a single deterministic simulation for the chosen bug mode & seed. */
-detbus_run_result_t ring_zoo_run(uint64_t seed, ring_bug_mode_t mode,
+causim_run_result_t ring_zoo_run(uint64_t seed, ring_bug_mode_t mode,
                                 const char *perfetto_json_path);
 
 /* Internal entry points */
-void ring_fw_register(detbus_sim_t *sim, ring_zoo_ctx_t *ctx);
-void ring_drv_register(detbus_sim_t *sim, ring_zoo_ctx_t *ctx);
+void ring_fw_register(causim_sim_t *sim, ring_zoo_ctx_t *ctx);
+void ring_drv_register(causim_sim_t *sim, ring_zoo_ctx_t *ctx);
 
 #endif /* RING_PROTO_H */

@@ -1,7 +1,7 @@
 #ifndef RAS_PROTO_H
 #define RAS_PROTO_H
 
-#include "detbus/detbus.h"
+#include "causim/causim.h"
 
 #define RAS_MMIO_BASE       0x00004000ULL
 #define RAS_MMIO_SIZE       0x00001000ULL
@@ -53,7 +53,7 @@ typedef struct ras_err_record {
 
 const char *ras_bug_mode_name(ras_bug_mode_t mode);
 
-detbus_run_result_t ras_zoo_run(uint64_t seed, ras_bug_mode_t mode,
+causim_run_result_t ras_zoo_run(uint64_t seed, ras_bug_mode_t mode,
                                 const char *perfetto_json_path);
 
 #endif /* RAS_PROTO_H */

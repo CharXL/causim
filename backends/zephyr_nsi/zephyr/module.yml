@@ -1,4 +1,4 @@
-name: detbus_nsi
+name: causim_nsi
 build:
   cmake: .
   kconfig: Kconfig

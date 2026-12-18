@@ -1,5 +1,5 @@
-#ifndef DETBUS_TEST_COMMON_H
-#define DETBUS_TEST_COMMON_H
+#ifndef CAUSIM_TEST_COMMON_H
+#define CAUSIM_TEST_COMMON_H
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,4 +13,4 @@
         }                                                                    \
     } while (0)
 
-#endif /* DETBUS_TEST_COMMON_H */
+#endif /* CAUSIM_TEST_COMMON_H */

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Parallel multi-process deterministic Seed runner for detbus targets.
+"""Parallel multi-process deterministic Seed runner for causim targets.
 
 Supports all three execution backends:
-  1. Standalone detbus binaries (--seed N --fuzz K)
-  2. Zephyr native_sim ELF binaries (--native-sim -> --detbus-seed=N, 1 seed/process)
+  1. Standalone causim binaries (--seed N --fuzz K)
+  2. Zephyr native_sim ELF binaries (--native-sim -> --causim-seed=N, 1 seed/process)
   3. QEMU Co-Sim wrappers or custom commands (--cmd-template "{bin} --seed {seed}")
 """
 
@@ -38,11 +38,11 @@ def build_cmd(
         return shlex.split(rendered)
 
     if native_sim:
-        cmd = [binary, f"--detbus-seed={start_seed}"]
+        cmd = [binary, f"--causim-seed={start_seed}"]
         if trace_path:
-            cmd.append(f"--detbus-trace={trace_path}")
+            cmd.append(f"--causim-trace={trace_path}")
         if report_path:
-            cmd.append(f"--detbus-report={report_path}")
+            cmd.append(f"--causim-report={report_path}")
         return cmd
 
     cmd = [binary]
@@ -70,7 +70,7 @@ def run_batch(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Parallel Seed Fuzzer for detbus")
+    parser = argparse.ArgumentParser(description="Parallel Seed Fuzzer for causim")
     parser.add_argument("--bin", default="./build/ring_bug_zoo", help="Path to target binary")
     parser.add_argument("--mode", default="", help="Optional --mode argument passed to target")
     parser.add_argument("--seeds", type=int, default=1000, help="Total number of seeds to run")
@@ -85,7 +85,7 @@ def main() -> int:
     parser.add_argument(
         "--native-sim",
         action="store_true",
-        help="Invoke a Zephyr native_sim binary using --detbus-seed=<N> (implies --isolate)",
+        help="Invoke a Zephyr native_sim binary using --causim-seed=<N> (implies --isolate)",
     )
     parser.add_argument(
         "--cmd-template",
@@ -139,7 +139,7 @@ def main() -> int:
     iso_tag = " isolated=on" if isolate else ""
     mode_tag = f" mode={mode}" if mode else ""
     print(
-        f"[detbus seed_runner]{mode_tag}{iso_tag} seeds={completed_seeds} "
+        f"[causim seed_runner]{mode_tag}{iso_tag} seeds={completed_seeds} "
         f"elapsed={elapsed:.3f}s throughput={rate:.1f} sims/sec "
         f"failed_batches={len(failures)}"
     )
@@ -161,9 +161,9 @@ def main() -> int:
             )
             subprocess.run(repro_cmd, capture_output=True, text=True)
             if args.trace_on_fail:
-                print(f"[detbus seed_runner] Repro trace saved to {args.trace_on_fail}")
+                print(f"[causim seed_runner] Repro trace saved to {args.trace_on_fail}")
             if args.report_on_fail:
-                print(f"[detbus seed_runner] Failure report saved to {args.report_on_fail}")
+                print(f"[causim seed_runner] Failure report saved to {args.report_on_fail}")
         return 1
     return 0
 
