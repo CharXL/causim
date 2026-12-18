@@ -67,9 +67,15 @@ jobs:
           python3 tools/seed_runner.py --bin ./build/ras_fault_zoo --mode clean --seeds 500 --jobs 2
           python3 tools/seed_runner.py --bin ./build/cosim_qemu_demo --mode clean --seeds 50 --jobs 2
 
-      - name: Verify RAS interactive HTML topology visualizer
+      - name: Verify shrinker, QMP controller, and RAS topology visualizer
         if: matrix.fibers == 'ON'
         run: |
+          python3 tools/qemu_qmp.py --self-test
+          ./build/test_bricks_scenario --seed 13 --report /tmp/ci_raw.json || true
+          python3 tools/shrink_runner.py --bin ./build/test_bricks_scenario \
+            --report /tmp/ci_raw.json --match-reason "STARVED" \
+            --out-report /tmp/ci_shrunk.json
+          test -s /tmp/ci_shrunk.json
           ./build/ras_fault_zoo --mode bug1_poison_sdc --seed 1 --trace /tmp/ras_sdc.json || true
           python3 tools/ras_viz.py \
             --topology examples/ras_fault_zoo/soc_topology.json \

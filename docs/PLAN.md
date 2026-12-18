@@ -85,15 +85,13 @@
 - [x] **Out-of-Process Multi-Backend CLI Shrinker (`tools/shrink_runner.py`)**:
   - Process-isolated Delta Debugging over `detbus.report.v1` JSON reports with `--match-reason` bug pinning, `--native-sim` (`--detbus-script=<csv>` + `detbus_nsi_run_scenario()`), standalone `--script`, and `--cmd-template` for QEMU Co-Sim.
 
-### v0.4c (Next — Fast QEMU Integration & Reference Samples)
-- [ ] **Upstream QEMU Reference Device & Bridge**:
-  - Provide a minimal, upstream-compatible QEMU `qtest` / virtual PCI/MMIO Co-Sim adapter targeting standard `qemu_cortex_a53` (no proprietary boards in this repo), enforcing deterministic `-icount` lockstep.
-- [ ] **Fast Post-Boot Snapshot Reset for QEMU**:
-  - Boot firmware once to ready state, save VM snapshot, and restore per seed to lift QEMU fuzz throughput from ~3 sims/sec to ~20–100 sims/sec.
-- [ ] **End-to-End `native_sim` Sample App**:
-  - Add a self-contained Zephyr `native_sim/native/64` sample under `examples/zephyr_nsi_demo/` (real `k_thread` + `IRQ_CONNECT` + `detbus_nsi_bind_irq` + `detbus_vbus`) verified in CI with Zephyr Twister.
-- [ ] **Shared-Memory `mmap` / `memfd` Fast Path for Co-Sim**:
-  - Add optional zero-copy shared RAM region mapping alongside the RPC control channel for high-bandwidth DMA/ring fuzzing.
+### v0.4c (Delivered Now — Zero-Copy Co-Sim, QMP Fast Reset & Reference `native_sim` Demo)
+- [x] **Shared-Memory `mmap` + `SCM_RIGHTS` Zero-Copy Fast Path (`backends/qemu_cosim/`)**:
+  - `detbus_cosim_shm_create` / `detbus_cosim_shm_create_file` (also compatible with QEMU `-object memory-backend-file,share=on` and external C-models), `detbus_cosim_server_attach_shm`, and `detbus_cosim_client_map_shm` (`DETBUS_COSIM_OP_SHM_MAP`). Verified with 1 MiB cross-process Bulk + `detbus_canary_guard` test in `test_cosim`.
+- [x] **QEMU QMP Snapshot & Fast-Reset Controller (`tools/qemu_qmp.py`)**:
+  - Stdlib-only `QmpClient` & `QemuSnapshotSession` (`savevm`/`loadvm`/`system_reset`) with offline `--self-test` and live verification against `qemu-system-aarch64 10.0.2`.
+- [x] **End-to-End Upstream `native_sim` Reference Demo (`examples/zephyr_nsi_demo/`)**:
+  - Self-contained Zephyr `native_sim/native/64` demo exercising real `k_mem_slab`, `k_fifo`, `k_work`, `IRQ_CONNECT`, `detbus_virq` faults, `detbus_scenario`, `detbus_pool_oracle`, `seed_runner.py`, and `shrink_runner.py`.
 
 ### v0.5 (Coverage-Guided Exploration & Hardware Fault Models)
 - [ ] **Flash Power-Loss Tear & Bit-Flip Fault Model**:

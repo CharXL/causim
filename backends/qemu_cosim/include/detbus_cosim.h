@@ -24,7 +24,8 @@ typedef enum detbus_cosim_op {
     DETBUS_COSIM_OP_DMA_FLUSH  = 8,
     DETBUS_COSIM_OP_DMA_INV    = 9,
     DETBUS_COSIM_OP_IRQ_RAISE  = 10,
-    DETBUS_COSIM_OP_SHUTDOWN   = 11
+    DETBUS_COSIM_OP_SHUTDOWN   = 11,
+    DETBUS_COSIM_OP_SHM_MAP    = 12  /* Request zero-copy mmap SHM fd via SCM_RIGHTS */
 } detbus_cosim_op_t;
 
 typedef enum detbus_cosim_barrier_kind {
@@ -53,20 +54,45 @@ typedef struct detbus_cosim_hdr {
 /* Callback invoked on client side whenever lockstep replies carry delivered IRQs. */
 typedef void (*detbus_cosim_irq_cb)(uint32_t vector, uint64_t sim_time_ns, void *ctx);
 
+/* ---------- Zero-Copy mmap Shared-Memory Arena (QEMU / C-model fast path) ---------- */
+
+typedef struct detbus_cosim_shm {
+    int      fd;
+    void    *ptr;
+    size_t   size;
+    uint64_t base_addr;
+    bool     owns_fd;
+    char     backing_path[256]; /* Non-empty only when created with a named file path */
+} detbus_cosim_shm_t;
+
+/* Create an unlinked anonymous POSIX shared-memory backing arena mapped into RAM. */
+int  detbus_cosim_shm_create(detbus_cosim_shm_t *shm, uint64_t base_addr, size_t size);
+
+/* Create a named file-backed shared arena (e.g. for QEMU -object memory-backend-file,share=on). */
+int  detbus_cosim_shm_create_file(detbus_cosim_shm_t *shm, const char *path,
+                                  uint64_t base_addr, size_t size);
+
+/* Unmap and release a shared-memory arena. */
+void detbus_cosim_shm_close(detbus_cosim_shm_t *shm);
+
 /* ---------- Co-Sim Server (runs inside deterministic-bus host process) ---------- */
 
 typedef struct detbus_cosim_server {
-    detbus_sim_t *sim;
-    int           fd;
-    bool          owns_fd;
-    uint32_t      pending_irqs[DETBUS_COSIM_MAX_IRQS];
-    size_t        pending_irq_count;
-    uint64_t      rpc_count;
+    detbus_sim_t       *sim;
+    int                 fd;
+    bool                owns_fd;
+    detbus_cosim_shm_t *shm; /* Optional zero-copy SHM arena exposed via OP_SHM_MAP */
+    uint32_t            pending_irqs[DETBUS_COSIM_MAX_IRQS];
+    size_t              pending_irq_count;
+    uint64_t            rpc_count;
 } detbus_cosim_server_t;
 
 /* Attach a detbus_sim_t to an already-connected stream fd (e.g. socketpair or accept). */
 int detbus_cosim_server_init(detbus_cosim_server_t *srv, detbus_sim_t *sim,
                              int conn_fd, bool owns_fd);
+
+/* Attach an optional zero-copy mmap SHM arena to be shared with the client on OP_SHM_MAP. */
+int detbus_cosim_server_attach_shm(detbus_cosim_server_t *srv, detbus_cosim_shm_t *shm);
 
 /* Listen on a Unix domain socket path, accept one emulator connection, and bind sim. */
 int detbus_cosim_server_listen_unix(detbus_cosim_server_t *srv, detbus_sim_t *sim,
@@ -114,6 +140,8 @@ int detbus_cosim_client_dma_inv(detbus_cosim_client_t *cli, detbus_agent_id_t ag
                                 uint64_t addr, size_t len);
 int detbus_cosim_client_irq_raise(detbus_cosim_client_t *cli, detbus_agent_id_t agent,
                                   uint32_t vector);
+/* Map the server's zero-copy mmap SHM arena into the client address space via SCM_RIGHTS. */
+int detbus_cosim_client_map_shm(detbus_cosim_client_t *cli, detbus_cosim_shm_t *out_shm);
 int detbus_cosim_client_shutdown(detbus_cosim_client_t *cli, detbus_status_t *out_status);
 
 #ifdef __cplusplus

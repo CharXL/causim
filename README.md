@@ -18,8 +18,8 @@ Rather than re-implementing fake RTOS headers, `deterministic-bus` delegates rea
 | **Scenario & Bricks Layer** | `include/detbus/{scenario,bricks}.h`, `src/{scenario,bricks}/` | Declarative weighted action scheduler (`detbus_scenario`), replayable scripts, deterministic `detbus_fault_gate`, 5 reusable oracles (`pair_tracker`, `ring_oracle`, `pool_oracle`, `poison/canary`, `liveness_oracle`), and structured `detbus.report.v1` JSON failure reports |
 | **Backend 1: Standalone Fibers** | `src/kernel/ctx_x86_64.S` | Fast in-process x86_64 fiber scheduler for pure-C protocol fuzzing & built-in bug zoos (disable with `-DDETBUS_ENABLE_FIBERS=OFF` on non-x86_64 hosts) |
 | **Backend 2: Zephyr `native_sim`** | `backends/zephyr_nsi/` | Standard Zephyr module (`module.yml`, `Kconfig`, `CMakeLists.txt`) bridging `libdetbus` directly into `nsi_hw_scheduler` (`NSI_HW_EVENT`) and `hw_irq_ctrl_set_irq` — **100% real upstream Zephyr, zero fake OS headers** |
-| **Backend 3: QEMU / External Co-Sim** | `backends/qemu_cosim/` | Fixed 72-byte binary lockstep RPC over `AF_UNIX` (`STEP`, `MMIO`, `SHM`, `BARRIER`, `DMA_FLUSH/INV`, synchronous `IRQ` delivery) for QEMU (`-icount`), Renode, or custom emulators |
-| **Tools** | `tools/` | `seed_runner.py` (parallel fuzzing + `--trace-on-fail` / `--report-on-fail`), `shrink_runner.py` (process-isolated Delta-Debugging action-script shrinker), and `ras_viz.py` (interactive offline HTML/SVG SoC topology replayer) |
+| **Backend 3: QEMU / External Co-Sim** | `backends/qemu_cosim/` | Fixed 72-byte binary lockstep RPC over `AF_UNIX` (`STEP`, `MMIO`, `SHM`, `BARRIER`, `DMA_FLUSH/INV`, synchronous `IRQ` delivery) + **zero-copy `mmap`/`SCM_RIGHTS` shared-memory arena** for QEMU (`-icount`), Renode, or custom C-models |
+| **Tools** | `tools/` | `seed_runner.py` (parallel fuzzing + `--trace-on-fail` / `--report-on-fail`), `shrink_runner.py` (process-isolated Delta-Debugging action-script shrinker), `qemu_qmp.py` (QMP snapshot/fast-reset controller), and `ras_viz.py` (interactive offline HTML/SVG SoC topology replayer) |
 
 ## Quick Start (1 Minute)
 

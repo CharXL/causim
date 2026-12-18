@@ -275,10 +275,110 @@ static void test_cosim_catches_missing_wmb(void) {
     CHECK_EQ(r.status, DETBUS_ERR_INVARIANT);
 }
 
+/* ---------- Test 3: Zero-Copy mmap SHM Fast Path via SCM_RIGHTS (2 MiB Bulk + Canary) ---------- */
+
+typedef struct bulk_srv_ctx {
+    detbus_cosim_shm_t    *shm;
+    detbus_canary_guard_t  guard;
+    bool                   verified;
+} bulk_srv_ctx_t;
+
+static void bulk_mmio_wr(detbus_sim_t *sim, uint64_t offset, uint32_t val, void *ctx) {
+    (void)offset;
+    bulk_srv_ctx_t *bc = (bulk_srv_ctx_t *)ctx;
+    /* Verify client wrote exact 1 MiB Bulk payload into zero-copy mmap arena without clobbering canary! */
+    if (!detbus_canary_verify(&bc->guard, sim)) {
+        return;
+    }
+    const uint8_t *payload = (const uint8_t *)detbus_canary_payload(&bc->guard);
+    uint64_t h = detbus_fnv1a64(payload, bc->guard.payload_bytes);
+    if ((uint32_t)(h & 0xFFFFFFFFULL) != val) {
+        detbus_sim_fail(sim, DETBUS_ERR_INVARIANT,
+                        "bulk mmap hash mismatch: expected=0x%08x got=0x%08x",
+                        val, (uint32_t)(h & 0xFFFFFFFFULL));
+        return;
+    }
+    bc->verified = true;
+}
+
+static void test_cosim_zero_copy_mmap_shm(void) {
+    const size_t guard_sz = 64U;
+    const size_t bulk_sz = 1024U * 1024U; /* 1 MiB (> 64 KiB socket RPC cap!) */
+    const size_t total_sz = guard_sz + bulk_sz + guard_sz;
+
+    int fds[2];
+    CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        close(fds[0]);
+        detbus_cosim_client_t cli;
+        if (detbus_cosim_client_init(&cli, fds[1], true) != DETBUS_OK) {
+            _exit(2);
+        }
+        detbus_cosim_shm_t cshm;
+        if (detbus_cosim_client_map_shm(&cli, &cshm) != DETBUS_OK) {
+            _exit(3);
+        }
+        if (cshm.base_addr != 0xC0000000ULL || cshm.size != total_sz) {
+            _exit(4);
+        }
+        /* Write deterministic 1 MiB pattern directly into zero-copy mmap payload! */
+        uint8_t *payload = (uint8_t *)cshm.ptr + guard_sz;
+        for (size_t i = 0U; i < bulk_sz; ++i) {
+            payload[i] = (uint8_t)((i * 131U + 17U) & 0xFFU);
+        }
+        uint32_t h32 = (uint32_t)(detbus_fnv1a64(payload, bulk_sz) & 0xFFFFFFFFULL);
+        if (detbus_cosim_client_mmio_write(&cli, DETBUS_AGENT_DEVICE,
+                                           COSIM_MMIO_BASE, 4U, h32) != DETBUS_OK) {
+            _exit(5);
+        }
+        detbus_status_t st = DETBUS_OK;
+        (void)detbus_cosim_client_shutdown(&cli, &st);
+        detbus_cosim_shm_close(&cshm);
+        detbus_cosim_client_close(&cli);
+        _exit(st == DETBUS_OK ? 0 : 6);
+    }
+
+    close(fds[1]);
+    detbus_config_t cfg = detbus_config_default();
+    cfg.max_steps = 0U;
+    detbus_sim_t *sim = detbus_sim_create(999ULL, &cfg);
+    CHECK(sim != NULL);
+
+    detbus_cosim_shm_t sshm;
+    CHECK_EQ(detbus_cosim_shm_create(&sshm, 0xC0000000ULL, total_sz), DETBUS_OK);
+
+    bulk_srv_ctx_t bctx;
+    memset(&bctx, 0, sizeof(bctx));
+    bctx.shm = &sshm;
+    detbus_canary_init(&bctx.guard, "cosim_bulk_1m", sshm.ptr, guard_sz, bulk_sz, 0xA5U);
+
+    CHECK_EQ(detbus_vbus_register_mmio(detbus_sim_vbus(sim), "BULK_DB", COSIM_MMIO_BASE,
+                                       0x100U, NULL, bulk_mmio_wr, &bctx), DETBUS_OK);
+
+    detbus_cosim_server_t srv;
+    CHECK_EQ(detbus_cosim_server_init(&srv, sim, fds[0], true), DETBUS_OK);
+    CHECK_EQ(detbus_cosim_server_attach_shm(&srv, &sshm), DETBUS_OK);
+
+    detbus_run_result_t res = detbus_cosim_server_run(&srv);
+    detbus_cosim_server_close(&srv);
+    detbus_cosim_shm_close(&sshm);
+    detbus_sim_destroy(sim);
+
+    int wstatus = 0;
+    CHECK_EQ(waitpid(pid, &wstatus, 0), pid);
+    CHECK(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
+    CHECK_EQ(res.status, DETBUS_OK);
+    CHECK(bctx.verified);
+}
+
 int main(void) {
     test_external_clock_and_virq_sink();
     test_cosim_clean_and_determinism();
     test_cosim_catches_missing_wmb();
+    test_cosim_zero_copy_mmap_shm();
     printf("[test_cosim] ALL PASS\n");
     return 0;
 }
