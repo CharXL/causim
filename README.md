@@ -7,7 +7,8 @@
 
 Rather than re-implementing fake RTOS headers, `deterministic-bus` delegates real OS and ISA execution to **Zephyr `native_sim`** and **QEMU** while providing the adversarial hardware layer they lack: **weak-memory store buffers, non-coherent DMA cache modeling, deterministic IRQ drops/storms, multi-IP fault propagation, parallel seed fuzzing, and Perfetto causal timelines**.
 
-See [`docs/PLAN.md`](docs/PLAN.md) for the full architecture and roadmap.
+- **New to `detbus` or writing tests (Human / AI)?** Read the single-file [**User & AI Test Authoring Guide (`docs/USER_GUIDE.md`)**](docs/USER_GUIDE.md) — copy-paste templates for `native_sim`, QEMU Co-Sim, all 5 bricks, fault gates, and `seed_runner.py`.
+- See [`docs/PLAN.md`](docs/PLAN.md) for the full architecture and roadmap.
 
 ## Architecture (v0.4): One OS-Agnostic Core, Scenario & Bricks Layer, Three Backends
 
