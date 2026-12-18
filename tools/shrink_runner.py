@@ -73,6 +73,8 @@ def trial_fails(
     mode: str | None,
     match_reason: str | None,
 ) -> tuple[bool, str]:
+    if not script and native_sim:
+        return False, ""
     report_tmp = None
     try:
         if match_reason:
