@@ -27,7 +27,7 @@ typedef enum causim_trace_kind {
     CAUSIM_TRACE_FLOW_STEP,
     CAUSIM_TRACE_FLOW_END,
     CAUSIM_TRACE_COUNTER,
-    CAUSIM_TRACE_IP_HEALTH,
+    CAUSIM_TRACE_HEALTH,
     CAUSIM_TRACE_FAIL,
     CAUSIM_TRACE_USER
 } causim_trace_kind_t;
@@ -55,7 +55,7 @@ void   causim_trace_record_flow(causim_trace_t *tr, causim_trace_kind_t kind,
                                 uint64_t flow_id, uint64_t addr, uint64_t val,
                                 uint32_t aux, const char *label);
 
-/* Deterministic causal flow helpers (exported as Perfetto s/t/f arrows & RAS topology hops). */
+/* Deterministic causal flow helpers (exported as Perfetto s/t/f flow arrows). */
 uint64_t causim_trace_next_flow_id(causim_trace_t *tr);
 void     causim_trace_flow_start(causim_trace_t *tr, uint64_t flow_id,
                                  causim_agent_id_t agent, const char *label);
@@ -64,7 +64,7 @@ void     causim_trace_flow_step(causim_trace_t *tr, uint64_t flow_id,
 void     causim_trace_flow_end(causim_trace_t *tr, uint64_t flow_id,
                                causim_agent_id_t agent, const char *label);
 
-/* Counter metric (exported as Perfetto counter track 'C', e.g. CE count / queue depth). */
+/* Counter metric (exported as Perfetto counter track 'C', e.g. queue depth / pool watermark). */
 void     causim_trace_counter(causim_trace_t *tr, causim_agent_id_t agent,
                               const char *name, uint64_t value);
 
@@ -72,7 +72,7 @@ size_t causim_trace_count(const causim_trace_t *tr);
 const causim_trace_event_t *causim_trace_get(const causim_trace_t *tr, size_t idx);
 
 /* Export recorded timeline to Chrome Trace / Perfetto JSON format (ui.perfetto.dev)
- * with embedded causimMeta for topology visualizers (tools/ras_viz.py). */
+ * with embedded causimMeta for offline timeline visualizers. */
 int causim_trace_export_perfetto(const causim_trace_t *tr, const char *json_path);
 
 #ifdef __cplusplus

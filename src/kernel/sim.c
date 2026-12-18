@@ -24,12 +24,12 @@ const char *causim_status_str(causim_status_t st) {
 
 const char *causim_health_str(causim_health_t h) {
     switch (h) {
-        case CAUSIM_HEALTH_HEALTHY:     return "HEALTHY";
-        case CAUSIM_HEALTH_DEGRADED_CE: return "DEGRADED_CE";
-        case CAUSIM_HEALTH_FAULT_UE:    return "FAULT_UE";
-        case CAUSIM_HEALTH_ISOLATED:    return "ISOLATED";
-        case CAUSIM_HEALTH_RESETTING:   return "RESETTING";
-        default:                        return "UNKNOWN";
+        case CAUSIM_HEALTH_HEALTHY:   return "HEALTHY";
+        case CAUSIM_HEALTH_DEGRADED:  return "DEGRADED";
+        case CAUSIM_HEALTH_FAULT:     return "FAULT";
+        case CAUSIM_HEALTH_ISOLATED:  return "ISOLATED";
+        case CAUSIM_HEALTH_RESETTING: return "RESETTING";
+        default:                      return "UNKNOWN";
     }
 }
 
@@ -199,7 +199,7 @@ void causim_sim_set_agent_health(causim_sim_t *sim, causim_agent_id_t agent,
     }
     causim_health_t prev = sim->agents[agent].health;
     sim->agents[agent].health = health;
-    causim_trace_record_flow(&sim->trace, CAUSIM_TRACE_IP_HEALTH,
+    causim_trace_record_flow(&sim->trace, CAUSIM_TRACE_HEALTH,
                              agent, sim->current_fiber, flow_id,
                              (uint64_t)prev, (uint64_t)health, 0U,
                              (reason && reason[0]) ? reason : causim_health_str(health));

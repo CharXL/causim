@@ -202,7 +202,7 @@ bool     causim_canary_verify(const causim_canary_guard_t *g, causim_sim_t *sim)
  * Brick 5: causim_liveness_oracle_t — Per-Service Isolation & Progress Watchdog
  *
  * Catches: head-of-line blocking / shared workqueue starvation where stalling
- * one faulty consumer or VF freezes an independent healthy service/VF.
+ * one faulty consumer or tenant freezes an independent healthy service/channel.
  * ---------------------------------------------------------------------------- */
 
 #define CAUSIM_LIVENESS_MAX_CHANNELS 16U

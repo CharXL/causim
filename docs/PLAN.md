@@ -23,7 +23,7 @@
 | **Execution Base** (delegated) | Run 100% real unmodified OS, drivers, Kconfig/DTS, or ARM64/RISC-V ELF | Zephyr `native_sim`, QEMU (`-icount`), FreeRTOS POSIX, Renode, or standalone C11 fibers |
 | **`libcausim` Core** (this repo) | Hostile external world, weak-memory/non-coherent DMA bus (`vbus`), IRQ fault injection (`virq`), scenario & fault gates (`scenario`), reusable oracles (`bricks`, `checker`), deterministic `xoshiro256**` PRNG, causal trace (`trace`) | `src/kernel/`, `src/vbus/`, `src/virq/`, `src/scenario/`, `src/bricks/`, `src/checker/`, `src/trace/` |
 | **Execution Backends** (this repo) | Thin, zero-leak bridges connecting real simulators to `libcausim` in lockstep virtual time | `backends/zephyr_nsi/`, `backends/qemu_cosim/`, built-in x86_64 fibers |
-| **CLI, Fuzzing & Analysis Tools** (this repo) | Parallel seed exploration, corpus-guided search, failure shrinking, CI regression export, interactive causal timeline replay | `tools/seed_runner.py`, `tools/shrink_runner.py`, `tools/qemu_qmp.py`, `tools/ras_viz.py` |
+| **CLI, Fuzzing & Analysis Tools** (this repo) | Unified CLI, parallel seed exploration, ASan/UBSan crash parsing, failure shrinking, CI regression export, QMP fast reset | `tools/causim_cli.py`, `tools/seed_runner.py`, `tools/shrink_runner.py`, `tools/sanitizer_parse.py`, `tools/qemu_qmp.py` |
 
 ---
 
@@ -146,7 +146,7 @@ Focus: turn Causim from an individual engineer's power tool into an automated te
 - [ ] **Automated CI Regression Loop & Failure Archiving**:
   - Reference CI workflows supporting tiered testing: fast PR gate (hundreds of seeds in <2s) + Nightly deep chaos sweep (50k–100k+ seeds) + automatic `causim shrink` exporting minimal `.script` regression fixtures + JUnit/SARIF summary output.
 - [ ] **Generic Interactive Causal Timeline Visualizer (`tools/causim_viz.py`)**:
-  - Generalize `tools/ras_viz.py` into a protocol-agnostic, zero-dependency HTML timeline visualizer reading any `causim.report.v1` JSON + `--causim-trace` JSONL: displays virtual time axis, agents/threads, executed actions, fault-gate hits (`fired_mask64`), and the exact failing invariant with surrounding causal context.
+  - Build a protocol-agnostic, zero-dependency HTML timeline visualizer reading any `causim.report.v1` JSON + `--causim-trace` JSONL: displays virtual time axis, agents/threads, executed actions, fault-gate hits (`fired_mask64`), and the exact failing invariant with surrounding causal context.
 - [ ] **Broader Firmware Target Backends & Multi-Node Topologies**:
   - **Additional Native RTOS / Bare-Metal Backends**: lightweight FreeRTOS POSIX and bare-metal POSIX backends implementing the same external-clock + external-IRQ-sink contract as `backends/zephyr_nsi/`.
   - **Deepened Full-System QEMU Co-Sim**: streamlined register/DMA/MMU fault-injection templates and QMP snapshot-backed fast sweeps for ARM64 & RISC-V firmware images.

@@ -75,13 +75,6 @@ if(CAUSIM_BUILD_EXAMPLES)
         )
         target_link_libraries(ring_bug_zoo PRIVATE causim)
         target_compile_options(ring_bug_zoo PRIVATE -Wall -Wextra -Werror -Wpedantic)
-
-        add_executable(ras_fault_zoo
-            examples/ras_fault_zoo/ras_sim.c
-            examples/ras_fault_zoo/main.c
-        )
-        target_link_libraries(ras_fault_zoo PRIVATE causim)
-        target_compile_options(ras_fault_zoo PRIVATE -Wall -Wextra -Werror -Wpedantic)
     endif()
 
     add_executable(cosim_qemu_demo
@@ -100,7 +93,6 @@ if(CAUSIM_BUILD_TESTS)
             test_vbus
             test_virq
             test_bug_zoo
-            test_ras_zoo
         )
 
         add_executable(test_kernel tests/test_kernel.c)
@@ -113,14 +105,6 @@ if(CAUSIM_BUILD_TESTS)
         )
         target_include_directories(test_bug_zoo PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/examples/ring_bug_zoo
-        )
-
-        add_executable(test_ras_zoo
-            tests/test_ras_zoo.c
-            examples/ras_fault_zoo/ras_sim.c
-        )
-        target_include_directories(test_ras_zoo PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/examples/ras_fault_zoo
         )
 
         foreach(t ${CAUSIM_TEST_TARGETS})

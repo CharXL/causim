@@ -25,7 +25,7 @@ static const char *trace_kind_str(causim_trace_kind_t k) {
         case CAUSIM_TRACE_FLOW_STEP:   return "FLOW_STEP";
         case CAUSIM_TRACE_FLOW_END:    return "FLOW_END";
         case CAUSIM_TRACE_COUNTER:     return "COUNTER";
-        case CAUSIM_TRACE_IP_HEALTH:   return "IP_HEALTH";
+        case CAUSIM_TRACE_HEALTH:      return "HEALTH";
         case CAUSIM_TRACE_FAIL:        return "FAIL";
         case CAUSIM_TRACE_USER:        return "USER";
         default:                       return "EVENT";
@@ -262,7 +262,7 @@ int causim_trace_export_perfetto(const causim_trace_t *tr, const char *json_path
                     (unsigned long long)e->step);
             write_escaped_json_str(fp, aname);
             fputs("}}", fp);
-        } else if (e->kind == CAUSIM_TRACE_IP_HEALTH) {
+        } else if (e->kind == CAUSIM_TRACE_HEALTH) {
             const char *from_h = causim_health_str((causim_health_t)e->addr);
             const char *to_h = causim_health_str((causim_health_t)e->val);
             char hname[96];
@@ -270,7 +270,7 @@ int causim_trace_export_perfetto(const causim_trace_t *tr, const char *json_path
             fprintf(fp, "    {\"name\":");
             write_escaped_json_str(fp, hname);
             fprintf(fp,
-                    ",\"cat\":\"IP_HEALTH\",\"ph\":\"i\",\"s\":\"p\",\"ts\":%.3f,"
+                    ",\"cat\":\"HEALTH\",\"ph\":\"i\",\"s\":\"p\",\"ts\":%.3f,"
                     "\"pid\":%u,\"tid\":%u,\"args\":{\"step\":%llu,\"agent\":",
                     ts_us, e->agent + 1U, e->fiber + 1U,
                     (unsigned long long)e->step);
@@ -302,7 +302,7 @@ int causim_trace_export_perfetto(const causim_trace_t *tr, const char *json_path
         }
     }
 
-    /* Embed causimMeta for topology replayers (ignored by Perfetto/Chrome Trace). */
+    /* Embed causimMeta for offline timeline visualizers (ignored by Perfetto/Chrome Trace). */
     fputs("\n  ],\n  \"causimMeta\": {\n", fp);
     fprintf(fp, "    \"seed\": %llu,\n", (unsigned long long)tr->sim->seed);
     fprintf(fp, "    \"status\": \"%s\",\n",

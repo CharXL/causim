@@ -10,7 +10,7 @@
 |---|---|---|---|
 | **Zephyr `native_sim`** (`backends/zephyr_nsi/`) | **Primary choice for Zephyr firmware** (real kernel, `k_work`, `k_mem_slab`, `IRQ_CONNECT`, `logging`, Kconfig/DTS) | ~300–1,500 sims/sec | `#include "causim_nsi.h"` |
 | **QEMU / External Co-Sim** (`backends/qemu_cosim/`) | **Target-ISA ELF verification** (ARM64/RISC-V, GICv3, MMU, SMP, real startup & driver paths) | ~20–100 sims/sec | `#include "causim_cosim.h"` |
-| **Standalone Pure C11** (`libcausim.a`) | Pure-C protocol/state-machine/ring/RAS logic without an RTOS or emulator | ~1,500–3,000 sims/sec | `#include "causim/causim.h"` |
+| **Standalone Pure C11** (`libcausim.a`) | Pure-C protocol, ring buffer, or state-machine logic without an RTOS or emulator | ~1,500–3,000 sims/sec | `#include "causim/causim.h"` |
 
 All three backends share the **exact same** `causim_vbus`, `causim_virq`, `causim_checker`, `causim_trace`, `causim_scenario`, `causim_fault_gate`, 5 verification **bricks**, and `causim.report.v1` JSON reports.
 
@@ -393,10 +393,6 @@ python3 tools/seed_runner.py \
    ```
 4. **Inspect the causal timeline**:
    - Drag `/tmp/fail_trace.json` into [https://ui.perfetto.dev](https://ui.perfetto.dev) to view thread scheduling, MMIO/SHM ops, IRQ drops/storms, fault-gate hits, pool watermark counters, and causal flow arrows.
-   - For multi-IP SoC RAS topologies, generate an offline interactive SVG replayer:
-     ```bash
-     python3 tools/ras_viz.py --topology soc_topology.json --trace /tmp/fail_trace.json --out fail.html
-     ```
 
 ---
 

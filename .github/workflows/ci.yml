@@ -64,10 +64,9 @@ jobs:
         if: matrix.fibers == 'ON'
         run: |
           python3 tools/seed_runner.py --bin ./build/ring_bug_zoo --mode clean --seeds 1000 --jobs 2
-          python3 tools/seed_runner.py --bin ./build/ras_fault_zoo --mode clean --seeds 500 --jobs 2
           python3 tools/seed_runner.py --bin ./build/cosim_qemu_demo --mode clean --seeds 50 --jobs 2
 
-      - name: Verify unified CLI, shrinker, QMP controller, and RAS topology visualizer
+      - name: Verify unified CLI, shrinker, and QMP controller
         if: matrix.fibers == 'ON'
         run: |
           python3 tests/test_cli.py
@@ -77,9 +76,3 @@ jobs:
             --report /tmp/ci_raw.json --match-reason "STARVED" \
             --out-report /tmp/ci_shrunk.json
           test -s /tmp/ci_shrunk.json
-          ./build/ras_fault_zoo --mode bug1_poison_sdc --seed 1 --trace /tmp/ras_sdc.json || true
-          python3 tools/ras_viz.py \
-            --topology examples/ras_fault_zoo/soc_topology.json \
-            --trace /tmp/ras_sdc.json \
-            --out /tmp/ras_sdc.html
-          test -s /tmp/ras_sdc.html

@@ -29,8 +29,8 @@ typedef uint32_t causim_fiber_id_t;
 
 typedef enum causim_health {
     CAUSIM_HEALTH_HEALTHY = 0,
-    CAUSIM_HEALTH_DEGRADED_CE = 1,
-    CAUSIM_HEALTH_FAULT_UE = 2,
+    CAUSIM_HEALTH_DEGRADED = 1,
+    CAUSIM_HEALTH_FAULT = 2,
     CAUSIM_HEALTH_ISOLATED = 3,
     CAUSIM_HEALTH_RESETTING = 4
 } causim_health_t;
