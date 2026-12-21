@@ -392,7 +392,12 @@ python3 tools/seed_runner.py \
    causim_scenario_run_script(&sc, repro, 5U);
    ```
 4. **Inspect the causal timeline**:
-   - Drag `/tmp/fail_trace.json` into [https://ui.perfetto.dev](https://ui.perfetto.dev) to view thread scheduling, MMIO/SHM ops, IRQ drops/storms, fault-gate hits, pool watermark counters, and causal flow arrows.
+   - Generate a standalone offline interactive HTML timeline fusing both your `causim.report.v1` JSON (action script, `fired_mask64` fault gates, Sanitizer crash details) and Perfetto trace:
+     ```bash
+     causim viz                                              # auto-discovers latest .causim/ report + trace
+     python3 tools/causim_viz.py --report /tmp/shrunk_report.json --trace /tmp/shrunk_trace.json --out timeline.html
+     ```
+   - Or drag `/tmp/fail_trace.json` directly into [https://ui.perfetto.dev](https://ui.perfetto.dev) to view thread scheduling, MMIO/SHM ops, IRQ drops/storms, fault-gate hits, pool watermark counters, and causal flow arrows.
 
 ---
 

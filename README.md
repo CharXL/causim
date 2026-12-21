@@ -40,7 +40,7 @@ Causim **does not** re-implement fake RTOS headers. Instead, it attaches cleanly
   4. `causim_poison` & `causim_canary_guard_t` — Stale memory poison leak & leading/trailing OOB canary checks
   5. `causim_liveness_oracle_t` — Per-service progress watchdog & head-of-line starvation detection
 - **ASan / UBSan & Crash-Safe Auto-Shrinking** — Incremental action-script checkpointing (zero overhead during normal sweeps) ensures even mid-action `ASan`, `UBSan`, `SIGSEGV`, `SIGABRT`, or assertion crashes retain the exact `action_script` and automatically Delta-Debug (`ddmin`) down to a minimal 2–5 step `.script` regression fixture.
-- **Unified Zero-Dependency CLI (`causim`)** — One workflow (`init` → `build` → `run` → `sweep` → `shrink` → `replay` → `status`) backed by `causim.json` project manifests.
+- **Unified Zero-Dependency CLI (`causim`)** — One workflow (`init` → `build` → `run` → `sweep` → `shrink` → `replay` → `viz` → `status`) backed by `causim.json` project manifests and an offline interactive HTML causal timeline visualizer.
 
 ## Architecture
 
@@ -68,8 +68,8 @@ Causim **does not** re-implement fake RTOS headers. Instead, it attaches cleanly
                                     |
           +-------------------------v-------------------------+
           |  Unified CLI & Tools (Python 3 stdlib only)       |
-          |  causim_cli | seed_runner | shrink_runner         |
-          |  sanitizer_parse | qemu_qmp                       |
+          |  causim_cli | causim_viz | seed_runner            |
+          |  shrink_runner | sanitizer_parse | qemu_qmp       |
           +---------------------------------------------------+
 ```
 
@@ -80,7 +80,7 @@ Causim **does not** re-implement fake RTOS headers. Instead, it attaches cleanly
 | **Backend 1: Standalone Fibers** | `src/kernel/ctx_x86_64.S` | Fast in-process x86_64 fiber scheduler (disable with `-DCAUSIM_ENABLE_FIBERS=OFF` on non-x86_64 hosts) |
 | **Backend 2: Zephyr `native_sim`** | `backends/zephyr_nsi/` | Standard Zephyr module (`module.yml`, `Kconfig`, `CMakeLists.txt`) bridging `nsi_hw_scheduler` (`NSI_HW_EVENT`) & `hw_irq_ctrl_set_irq` |
 | **Backend 3: QEMU Co-Sim** | `backends/qemu_cosim/` | 72-byte deterministic binary RPC over `AF_UNIX` (`STEP`, `MMIO`, `SHM`, `BARRIER`, `DMA_FLUSH/INV`, synchronous `IRQ`) + zero-copy `mmap`/`SCM_RIGHTS` SHM |
-| **CLI & Tools** | `tools/` | `causim_cli.py`, `seed_runner.py`, `shrink_runner.py`, `sanitizer_parse.py`, and `qemu_qmp.py` |
+| **CLI & Tools** | `tools/` | `causim_cli.py`, `causim_viz.py`, `seed_runner.py`, `shrink_runner.py`, `sanitizer_parse.py`, and `qemu_qmp.py` |
 
 ## Quick Start
 
@@ -102,8 +102,11 @@ cd /tmp/my_fw_dst
 # Build (add --sanitizers to enable ASan + UBSan)
 causim build
 
-# Parallel seed sweep with automatic shrinking & regression archiving
-causim sweep --seeds 200 --auto-shrink --save-regression my_bug
+# Parallel seed sweep with automatic shrinking, trace capture & regression archiving
+causim sweep --seeds 200 --trace-on-fail --auto-shrink --save-regression my_bug
+
+# Generate an offline interactive HTML causal timeline (.causim/timeline.html)
+causim viz
 
 # Replay all archived regressions deterministically
 causim replay
@@ -190,12 +193,20 @@ python3 tools/seed_runner.py --bin ./build/ring_bug_zoo --mode clean --seeds 200
 python3 tools/seed_runner.py --bin ./build/cosim_qemu_demo --mode clean --seeds 200
 ```
 
-Any trace exported via `--trace` / `--causim-trace` is standard **Perfetto / Chrome Trace JSON**. Drag the `.json` file directly into **[ui.perfetto.dev](https://ui.perfetto.dev)** to inspect virtual timestamps, fiber/thread scheduling, MMIO & SHM accesses, IRQ drops/storms, fault-gate hits, resource counters, and causal flow arrows.
+Any trace exported via `--trace` / `--causim-trace` is standard **Perfetto / Chrome Trace JSON** — open it in **[ui.perfetto.dev](https://ui.perfetto.dev)**, or fuse your JSON report + trace into a self-contained offline HTML causal timeline with `causim viz`:
+
+```bash
+# Auto-discovers latest shrunk/failure report + trace in .causim/
+causim viz --open
+
+# Or pass any report and/or trace explicitly
+python3 tools/causim_viz.py --report report.json --trace fail.json --out timeline.html
+```
 
 ## Documentation & Roadmap
 
-- **[User & AI Test Authoring Guide (`docs/USER_GUIDE.md`)](docs/USER_GUIDE.md)** — End-to-end patterns and copy-paste templates for `native_sim`, QEMU Co-Sim, all 5 bricks, fault gates, and shrinking.
-- **[Architecture & Roadmap (`docs/PLAN.md`)](docs/PLAN.md)** — Design principles, delivered milestones (`v0.3`–`v0.4c`, unified CLI, ASan/UBSan crash-safe shrinking), and upcoming work (`v0.5` Coverage/State-Guided DST, PCT concurrency perturbation, declarative configs, generic `causim viz`).
+- **[User & AI Test Authoring Guide (`docs/USER_GUIDE.md`)](docs/USER_GUIDE.md)** — End-to-end patterns and copy-paste templates for `native_sim`, QEMU Co-Sim, all 5 bricks, fault gates, shrinking, and visualization.
+- **[Architecture & Roadmap (`docs/PLAN.md`)](docs/PLAN.md)** — Design principles, delivered milestones (`v0.3`–`v0.4c`, unified CLI, ASan/UBSan crash-safe shrinking, offline `causim viz`), and upcoming work (`--causim-config` + multi-bug deduplication, Coverage/State-Guided DST, PCT concurrency perturbation).
 
 ## License
 

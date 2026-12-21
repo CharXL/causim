@@ -40,7 +40,7 @@ Causim **不会**重写一套假 RTOS 头文件，而是通过极薄的外部时
   4. `causim_poison` 与 `causim_canary_guard_t` — 脏内存投毒泄漏检测与前后越界金丝雀保护带
   5. `causim_liveness_oracle_t` — 按服务/通道隔离的活性看门狗与队头阻塞（HOL）饥饿检测
 - **ASan / UBSan 与崩溃安全自动缩减** — 增量 Action 脚本 Checkpoint 机制（正常扫测零开销）确保即便 Action 中途触发 `ASan`、`UBSan`、`SIGSEGV`、`SIGABRT` 或断言崩溃，磁盘仍保留完整 `action_script`，并自动通过 Delta-Debugging（`ddmin`）将上百步失败缩减为 2–5 步最小 `.script` 回归用例。
-- **统一零依赖 CLI（`causim`）** — 基于 `causim.json` 清单打通 `init` → `build` → `run` → `sweep` → `shrink` → `replay` → `status` 全流程。
+- **统一零依赖 CLI（`causim`）** — 基于 `causim.json` 清单打通 `init` → `build` → `run` → `sweep` → `shrink` → `replay` → `viz` → `status` 全流程，并内置单文件离线交互式 HTML 因果时间线可视化器。
 
 ## 架构概览
 
@@ -68,8 +68,8 @@ Causim **不会**重写一套假 RTOS 头文件，而是通过极薄的外部时
                                     |
           +-------------------------v-------------------------+
           |  统一 CLI 与分析工具（仅依赖 Python 3 标准库）       |
-          |  causim_cli | seed_runner | shrink_runner         |
-          |  sanitizer_parse | qemu_qmp                       |
+          |  causim_cli | causim_viz | seed_runner            |
+          |  shrink_runner | sanitizer_parse | qemu_qmp       |
           +---------------------------------------------------+
 ```
 
@@ -80,7 +80,7 @@ Causim **不会**重写一套假 RTOS 头文件，而是通过极薄的外部时
 | **后端 1：独立纤程** | `src/kernel/ctx_x86_64.S` | 进程内高速 x86_64 纤程调度器（非 x86_64 主机可传 `-DCAUSIM_ENABLE_FIBERS=OFF` 关闭） |
 | **后端 2：Zephyr `native_sim`** | `backends/zephyr_nsi/` | 标准 Zephyr 模块（`module.yml`、`Kconfig`、`CMakeLists.txt`），直连 `nsi_hw_scheduler`（`NSI_HW_EVENT`）与 `hw_irq_ctrl_set_irq` |
 | **后端 3：QEMU 联合仿真** | `backends/qemu_cosim/` | 基于 `AF_UNIX` 的 72 字节锁步二进制 RPC（`STEP`、`MMIO`、`SHM`、`BARRIER`、`DMA_FLUSH/INV`、同步 `IRQ`）+ 零拷贝 `mmap`/`SCM_RIGHTS` SHM |
-| **CLI 与工具链** | `tools/` | `causim_cli.py`、`seed_runner.py`、`shrink_runner.py`、`sanitizer_parse.py`、`qemu_qmp.py` |
+| **CLI 与工具链** | `tools/` | `causim_cli.py`、`causim_viz.py`、`seed_runner.py`、`shrink_runner.py`、`sanitizer_parse.py`、`qemu_qmp.py` |
 
 ## 快速上手
 
@@ -102,8 +102,11 @@ cd /tmp/my_fw_dst
 # 编译目标（附加 --sanitizers 可一键开启 ASan + UBSan）
 causim build
 
-# 并行扫测，发现失败后自动缩减并归档为回归用例
-causim sweep --seeds 200 --auto-shrink --save-regression my_bug
+# 并行扫测，发现失败后自动抓 Trace、缩减并归档为回归用例
+causim sweep --seeds 200 --trace-on-fail --auto-shrink --save-regression my_bug
+
+# 一键生成单文件离线交互式 HTML 因果时间线（.causim/timeline.html）
+causim viz
 
 # 确定性回放所有已归档回归用例
 causim replay
@@ -190,12 +193,20 @@ python3 tools/seed_runner.py --bin ./build/ring_bug_zoo --mode clean --seeds 200
 python3 tools/seed_runner.py --bin ./build/cosim_qemu_demo --mode clean --seeds 200
 ```
 
-所有通过 `--trace` / `--causim-trace` 导出的文件均为标准 **Perfetto / Chrome Trace JSON**，直接拖入 **[ui.perfetto.dev](https://ui.perfetto.dev)** 即可查看虚拟时间轴、纤程/线程调度、MMIO 与 SHM 访问、中断丢包/风暴、故障门控命中、资源水位计数以及跨主体因果流箭头。
+所有通过 `--trace` / `--causim-trace` 导出的文件均为标准 **Perfetto / Chrome Trace JSON**，既可直接拖入 **[ui.perfetto.dev](https://ui.perfetto.dev)**，也可以用 `causim viz` 将 JSON 报告与 Trace 融合为单文件离线交互式 HTML 因果时间线：
+
+```bash
+# 自动发现 .causim/ 中最新的缩减/失败报告与 Trace 并打开浏览器
+causim viz --open
+
+# 或手动指定任意报告与 Trace 文件
+python3 tools/causim_viz.py --report report.json --trace fail.json --out timeline.html
+```
 
 ## 文档与路线图
 
-- **[用户与 AI 测试编写指南（`docs/USER_GUIDE.md`）](docs/USER_GUIDE.md)** — `native_sim`、QEMU Co-Sim、5 个验证砖块、故障门控与缩减器的开箱即用模板。
-- **[架构设计与演进路线图（`docs/PLAN.md`）](docs/PLAN.md)** — 设计原则、已交付里程碑（`v0.3`–`v0.4c`、统一 CLI、ASan/UBSan 崩溃安全缩减）以及后续规划（`v0.5` 覆盖率/状态引导 DST、PCT 并发扰动、声明式配置、通用 `causim viz`）。
+- **[用户与 AI 测试编写指南（`docs/USER_GUIDE.md`）](docs/USER_GUIDE.md)** — `native_sim`、QEMU Co-Sim、5 个验证砖块、故障门控、缩减器与可视化的开箱即用模板。
+- **[架构设计与演进路线图（`docs/PLAN.md`）](docs/PLAN.md)** — 设计原则、已交付里程碑（`v0.3`–`v0.4c`、统一 CLI、ASan/UBSan 崩溃安全缩减、离线 `causim viz`）以及后续规划（`--causim-config` 与多失败分桶去重、覆盖率/状态引导 DST、PCT 并发扰动）。
 
 ## 许可证
 

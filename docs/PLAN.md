@@ -23,7 +23,7 @@
 | **Execution Base** (delegated) | Run 100% real unmodified OS, drivers, Kconfig/DTS, or ARM64/RISC-V ELF | Zephyr `native_sim`, QEMU (`-icount`), FreeRTOS POSIX, Renode, or standalone C11 fibers |
 | **`libcausim` Core** (this repo) | Hostile external world, weak-memory/non-coherent DMA bus (`vbus`), IRQ fault injection (`virq`), scenario & fault gates (`scenario`), reusable oracles (`bricks`, `checker`), deterministic `xoshiro256**` PRNG, causal trace (`trace`) | `src/kernel/`, `src/vbus/`, `src/virq/`, `src/scenario/`, `src/bricks/`, `src/checker/`, `src/trace/` |
 | **Execution Backends** (this repo) | Thin, zero-leak bridges connecting real simulators to `libcausim` in lockstep virtual time | `backends/zephyr_nsi/`, `backends/qemu_cosim/`, built-in x86_64 fibers |
-| **CLI, Fuzzing & Analysis Tools** (this repo) | Unified CLI, parallel seed exploration, ASan/UBSan crash parsing, failure shrinking, CI regression export, QMP fast reset | `tools/causim_cli.py`, `tools/seed_runner.py`, `tools/shrink_runner.py`, `tools/sanitizer_parse.py`, `tools/qemu_qmp.py` |
+| **CLI, Fuzzing & Analysis Tools** (this repo) | Unified CLI, parallel seed exploration, ASan/UBSan crash parsing, failure shrinking, offline HTML causal timeline, CI regression export, QMP fast reset | `tools/causim_cli.py`, `tools/causim_viz.py`, `tools/seed_runner.py`, `tools/shrink_runner.py`, `tools/sanitizer_parse.py`, `tools/qemu_qmp.py` |
 
 ---
 
@@ -110,7 +110,7 @@ Focus: catch subtle memory bugs, deep multi-step state bugs, and concurrency rac
 - [x] **First-Class ASan / UBSan Integration**:
   - Crash-safe incremental action-script checkpointing (`causim_scenario_set_checkpoint_report`, auto-enabled in `backends/zephyr_nsi` and CLI templates whenever `--report` is passed) so mid-action ASan/UBSan/SIGABRT/SIGSEGV aborts still preserve the exact `action_script` on disk with zero overhead during normal fuzzing.
   - Built-in sanitizer/signal classifier & report enricher (`tools/sanitizer_parse.py`) enforcing `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1` across `seed_runner.py`, `shrink_runner.py` (`--match-sanitizer`), and `causim_cli.py` (`causim build --sanitizers` for both standalone and Zephyr `native_sim` `CONFIG_ASAN=y` + `CONFIG_UBSAN=y`).
-- [ ] **Coverage & State-Space Guided DST (Corpus-Guided Exploration)**:
+- [ ] **Coverage & State-Space Guided DST (Corpus-Guided Exploration)** *(Planned — Priority C)*:
   - Add an optional lightweight coverage/state feedback hook in `libcausim` (`-fsanitize-coverage=trace-pc-guard` edge bitmap + user-optional `causim_state_hash()`).
   - Evolve `tools/seed_runner.py` from blind random seed sweeps to corpus-guided exploration: retain action prefixes and fault masks that hit novel code edges or firmware FSM states, then mutate subsequent steps/faults from those frontiers.
 - [ ] **Deterministic Concurrency Interleaving (PCT-Style Perturbation)**:
@@ -125,11 +125,12 @@ Focus: catch subtle memory bugs, deep multi-step state bugs, and concurrency rac
 Focus: dramatically cut the amount of C code and command-line plumbing a firmware engineer must write to adopt Causim.
 
 - [x] **Unified `causim` CLI (`tools/causim_cli.py` + `pyproject.toml`)**:
-  - Single ergonomic stdlib-only entrypoint backed by `causim.json` project manifests (`init`, `build`, `run`, `sweep --auto-shrink --save-regression`, `shrink`, `replay`, `status`) and `causim.regression.v1` `.script` files. (`viz` subcommand lands with `tools/causim_viz.py` in `v0.7`.)
+  - Single ergonomic stdlib-only entrypoint backed by `causim.json` project manifests (`init`, `build`, `run`, `sweep --auto-shrink --save-regression`, `shrink`, `replay`, `viz`, `status`) and `causim.regression.v1` `.script` files.
 - [x] **Project Scaffolding & Templates (`causim init --backend zephyr-nsi|standalone|qemu`)**:
   - Generates ready-to-build `CMakeLists.txt`, `prj.conf`, minimal working harness skeleton (`src/main.c`), `causim.json`, and `regressions/` directory in one command (verified end-to-end in `tests/test_cli.py`).
-- [ ] **Declarative Scenario & Fault Profiles (JSON/YAML Config)**:
-  - Allow action weights, cooldowns, fault-gate probabilities/schedules, step counts, liveness thresholds, and replay scripts to be loaded at runtime (`--causim-config=<file>`) so engineers can tune chaos profiles and create targeted stress suites **without editing or recompiling C code**.
+- [ ] **Declarative Scenario & Fault Profiles (`--causim-config=<file>`) + Multi-Bug Failure Deduplication (`sweep --continue-on-fail`)** *(Planned — Priority B)*:
+  - Allow action weights, cooldowns, fault-gate probabilities/schedules, step counts, liveness thresholds, and replay scripts to be loaded at runtime from JSON so engineers can tune chaos profiles (`smoke.json`, `irq_storm.json`, `nightly.json`) **without editing or recompiling C code**.
+  - Support `causim sweep --continue-on-fail` (`--max-failures N`) to bucket multiple distinct failures by `(status, crash.match_token / invariant reason)` and automatically shrink one minimal `.script` per unique bug bucket.
 - [ ] **Low-Boilerplate C Harness DSL / Macros (`include/causim/dsl.h`)**:
   - Concise declarative registration macros (`CAUSIM_ACTION(...)`, `CAUSIM_FAULT_GATE(...)`, `CAUSIM_INVARIANT(...)`, `CAUSIM_NSI_HARNESS_MAIN(...)`) that wire CLI flags, report export, scenario registration, and exit codes automatically — reducing typical harness boilerplate by >50%.
 - [ ] **Reusable Generic Firmware Verification Packs**:
@@ -145,8 +146,8 @@ Focus: turn Causim from an individual engineer's power tool into an automated te
 
 - [ ] **Automated CI Regression Loop & Failure Archiving**:
   - Reference CI workflows supporting tiered testing: fast PR gate (hundreds of seeds in <2s) + Nightly deep chaos sweep (50k–100k+ seeds) + automatic `causim shrink` exporting minimal `.script` regression fixtures + JUnit/SARIF summary output.
-- [ ] **Generic Interactive Causal Timeline Visualizer (`tools/causim_viz.py`)**:
-  - Build a protocol-agnostic, zero-dependency HTML timeline visualizer reading any `causim.report.v1` JSON + `--causim-trace` JSONL: displays virtual time axis, agents/threads, executed actions, fault-gate hits (`fired_mask64`), and the exact failing invariant with surrounding causal context.
+- [x] **Generic Interactive Causal Timeline Visualizer (`tools/causim_viz.py` + `causim viz`)**:
+  - Protocol-agnostic, zero-dependency single-file HTML timeline visualizer fusing any `causim.report.v1` JSON and/or Perfetto trace JSON: interactive multi-lane virtual-time swimlanes (Scenario Actions + Agents), causal flow arrows (`flow_id`), counter sparklines, `fired_mask64` 64-bit fault-gate heatstrips, ASan/UBSan crash callout, keyboard stepping, and one-click replay command copy.
 - [ ] **Broader Firmware Target Backends & Multi-Node Topologies**:
   - **Additional Native RTOS / Bare-Metal Backends**: lightweight FreeRTOS POSIX and bare-metal POSIX backends implementing the same external-clock + external-IRQ-sink contract as `backends/zephyr_nsi/`.
   - **Deepened Full-System QEMU Co-Sim**: streamlined register/DMA/MMU fault-injection templates and QMP snapshot-backed fast sweeps for ARM64 & RISC-V firmware images.

@@ -529,6 +529,109 @@ int main(int argc, char **argv) {
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("last_crash", r.stdout)
 
+    def test_causim_viz_report_trace_and_cli(self) -> None:
+        """Verify tools/causim_viz.py and `causim viz` in report-only, trace-only, and fused modes."""
+        from tools.causim_viz import build_viz_payload, render_html
+
+        # 1) Unit test payload normalization, fired_mask64 bit decoding, crash metadata & </script> escaping
+        fake_report = {
+            "schema": "causim.report.v1",
+            "seed": 77,
+            "passed": False,
+            "status": "CRASH",
+            "reason": "ASan: heap-buffer-overflow </script><img src=x>",
+            "sim_steps": 42,
+            "now_ns": 150000,
+            "crash": {
+                "tool": "ASan",
+                "kind": "heap-buffer-overflow",
+                "summary": "ASan: heap-buffer-overflow",
+                "location": "src/main.c:42",
+                "match_token": "heap-buffer-overflow",
+                "returncode": 1,
+            },
+            "agents": [{"id": 0, "name": "HOST", "domain": "host", "health": "HEALTHY"}],
+            "scenario": {
+                "name": "viz_unit",
+                "executed_steps": 3,
+                "history_truncated": False,
+                "actions": [
+                    {"id": 0, "name": "send", "weight": 5, "is_fault": False, "count": 2},
+                    {"id": 1, "name": "inject_drop", "weight": 2, "is_fault": True, "count": 1},
+                ],
+                "fault_gates": [
+                    {"name": "irq_drop", "calls": 6, "hits": 2, "fired_mask64": "0x24"}
+                ],
+                "action_script": [0, 1, 0],
+                "history": [
+                    {"step": 0, "ts_ns": 1000, "action_id": 0, "action": "send"},
+                    {"step": 1, "ts_ns": 5000, "action_id": 1, "action": "inject_drop"},
+                    {"step": 2, "ts_ns": 9000, "action_id": 0, "action": "send"},
+                ],
+            },
+        }
+        payload = build_viz_payload(report=fake_report)
+        self.assertEqual(payload["schema"], "causim.viz.v1")
+        self.assertEqual(payload["lanes"][0], "Scenario")
+        self.assertEqual(payload["scenario"]["fault_gates"][0]["fired_bits"], [2, 5])
+        self.assertTrue(any(e["cat"] == "FAIL" for e in payload["events"]))
+        html = render_html(payload)
+        self.assertIn("<!DOCTYPE html>", html)
+        self.assertNotIn("</script><img", html)
+        self.assertIn("<\\/script>", html)
+
+        with tempfile.TemporaryDirectory(prefix="causim_viz_") as tmp:
+            tmp_dir = Path(tmp)
+
+            # 2) Trace-only mode against real ring_bug_zoo trace (if built)
+            ring_bin = REPO_ROOT / "build" / "ring_bug_zoo"
+            if ring_bin.is_file():
+                tr_path = tmp_dir / "ring_wmb.json"
+                html_path = tmp_dir / "ring_wmb.html"
+                subprocess.run(
+                    [str(ring_bin), "--mode", "bug1_missing_wmb", "--seed", "1", "--trace", str(tr_path)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertTrue(tr_path.is_file())
+                r = run_cli(["viz", "--trace", str(tr_path), "--out", str(html_path)])
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertTrue(html_path.is_file())
+                text = html_path.read_text(encoding="utf-8")
+                self.assertIn("const DATA =", text)
+                self.assertIn("MMIO_WR", text)
+
+            # 3) Fused report + trace + zero-arg auto-discovery inside a causim init project
+            proj = tmp_dir / "viz_proj"
+            r = run_cli(["init", str(proj), "--backend", "standalone"])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = run_cli(["build"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            r = run_cli(
+                ["sweep", "--mode", "bug_demo", "--seeds", "40", "--jobs", "2", "--trace-on-fail", "--auto-shrink"],
+                cwd=proj,
+            )
+            self.assertNotEqual(r.returncode, 0)
+
+            # Zero-arg `causim viz` auto-discovers shrunk report + shrunk trace
+            r = run_cli(["viz"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("last_shrunk.json", r.stdout)
+            self.assertIn("last_shrunk_trace.json", r.stdout)
+            out_html = proj / ".causim" / "timeline.html"
+            self.assertTrue(out_html.is_file())
+            html_text = out_html.read_text(encoding="utf-8")
+            self.assertIn("causim.viz.v1", html_text)
+            self.assertIn("last_min.script", html_text)
+
+            # `--raw` selects un-shrunk last_failure.json + last_trace.json
+            raw_html = tmp_dir / "raw_timeline.html"
+            r = run_cli(["viz", "--raw", "--out", str(raw_html)], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("last_failure.json", r.stdout)
+            self.assertTrue(raw_html.is_file())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

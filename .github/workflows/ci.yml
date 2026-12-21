@@ -66,7 +66,7 @@ jobs:
           python3 tools/seed_runner.py --bin ./build/ring_bug_zoo --mode clean --seeds 1000 --jobs 2
           python3 tools/seed_runner.py --bin ./build/cosim_qemu_demo --mode clean --seeds 50 --jobs 2
 
-      - name: Verify unified CLI, shrinker, and QMP controller
+      - name: Verify unified CLI, shrinker, visualizer, and QMP controller
         if: matrix.fibers == 'ON'
         run: |
           python3 tests/test_cli.py
@@ -76,3 +76,5 @@ jobs:
             --report /tmp/ci_raw.json --match-reason "STARVED" \
             --out-report /tmp/ci_shrunk.json
           test -s /tmp/ci_shrunk.json
+          python3 tools/causim_viz.py --report /tmp/ci_shrunk.json --out /tmp/ci_shrunk.html
+          test -s /tmp/ci_shrunk.html

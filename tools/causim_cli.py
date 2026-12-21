@@ -10,6 +10,7 @@ and qemu/custom) using only the Python standard library:
   causim sweep   - Parallel multi-seed fuzzing with automatic failure capture
   causim shrink  - Delta-Debugging minimization of the latest/given failure report
   causim replay  - Replay one or all archived .script regressions
+  causim viz     - Generate an offline interactive HTML causal timeline
   causim status  - Inspect resolved project manifest, artifacts, and regressions
 """
 
@@ -23,12 +24,15 @@ import shlex
 import shutil
 import subprocess
 import sys
+import webbrowser
 from pathlib import Path
 from typing import Any
 
 try:
+    from tools.causim_viz import generate_viz_html
     from tools.sanitizer_parse import detect_crash, enrich_crash_report, sanitizer_env
 except ImportError:
+    from causim_viz import generate_viz_html
     from sanitizer_parse import detect_crash, enrich_crash_report, sanitizer_env
 
 TOOLS_DIR = Path(__file__).resolve().parent
@@ -1221,6 +1225,101 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_viz(args: argparse.Namespace) -> int:
+    manifest, base_dir = load_manifest(args.config)
+    cfg = build_runtime_cfg(args, manifest, base_dir)
+    state_dir: Path = cfg["state_dir"]
+
+    report_path = resolve_path(Path.cwd(), args.report) if args.report else None
+    trace_path = resolve_path(Path.cwd(), args.trace) if args.trace else None
+
+    if report_path and not report_path.is_file():
+        print(f"[causim viz] Error: report file not found: {report_path}", file=sys.stderr)
+        return 2
+    if trace_path and not trace_path.is_file():
+        print(f"[causim viz] Error: trace file not found: {trace_path}", file=sys.stderr)
+        return 2
+
+    # Auto-discover latest artifacts in .causim/ when neither --report nor --trace is provided
+    used_shrunk = False
+    if report_path is None and trace_path is None:
+        shrunk_rep = state_dir / "last_shrunk.json"
+        shrunk_tr = state_dir / "last_shrunk_trace.json"
+        fail_rep = state_dir / "last_failure.json"
+        last_rep = state_dir / "last_report.json"
+        last_tr = state_dir / "last_trace.json"
+
+        if not args.raw and shrunk_rep.is_file():
+            report_path = shrunk_rep
+            used_shrunk = True
+            if shrunk_tr.is_file():
+                trace_path = shrunk_tr
+        elif fail_rep.is_file():
+            report_path = fail_rep
+            if last_tr.is_file():
+                trace_path = last_tr
+        elif last_rep.is_file():
+            report_path = last_rep
+            if last_tr.is_file():
+                trace_path = last_tr
+        elif last_tr.is_file():
+            trace_path = last_tr
+        else:
+            print(
+                "[causim viz] Error: no report or trace found in .causim/.\n"
+                "  Run `causim run --report --trace` or `causim sweep --trace-on-fail`, "
+                "or pass --report / --trace explicitly.",
+                file=sys.stderr,
+            )
+            return 2
+
+    if args.out:
+        out_path = resolve_path(Path.cwd(), args.out)
+        assert out_path is not None
+    else:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        out_path = state_dir / "timeline.html"
+
+    # Build a project-aware replay command when not explicitly provided
+    replay_cmd = ""
+    if used_shrunk and (state_dir / "last_min.script").is_file():
+        replay_cmd = f"causim run --replay {state_dir / 'last_min.script'}"
+    elif report_path is not None:
+        try:
+            rep_doc = json.loads(report_path.read_text(encoding="utf-8"))
+            parts = ["causim", "run", "--seed", str(rep_doc.get("seed", 1))]
+            if cfg["mode"]:
+                parts.extend(["--mode", cfg["mode"]])
+            script = (rep_doc.get("scenario") or {}).get("action_script") or []
+            if script:
+                parts.extend(["--script", ",".join(str(int(x)) for x in script)])
+            replay_cmd = " ".join(parts)
+        except (OSError, json.JSONDecodeError, ValueError):
+            replay_cmd = ""
+
+    payload = generate_viz_html(
+        report_path=report_path,
+        trace_path=trace_path,
+        out_path=out_path,
+        title=args.title or "",
+        replay_cmd=replay_cmd,
+    )
+    summary = payload["summary"]
+    src_desc = ", ".join(
+        f"{k}={v}"
+        for k, v in (("report", report_path), ("trace", trace_path))
+        if v is not None
+    )
+    print(
+        f"[causim viz] Wrote {out_path} ({src_desc})\n"
+        f"             seed={summary['seed']} status={summary['status']} "
+        f"events={summary['total_events']} lanes={len(payload['lanes'])}"
+    )
+    if args.open:
+        webbrowser.open(out_path.as_uri())
+    return 0
+
+
 # =============================================================================
 # 4. Argument Parser
 # =============================================================================
@@ -1366,6 +1465,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="Expect scripts to reproduce a failure (useful for bug-hunter verification)",
     )
     p_replay.set_defaults(func=cmd_replay)
+
+    # viz
+    p_viz = sub.add_parser(
+        "viz",
+        help="Generate a standalone offline HTML causal timeline from report/trace JSON",
+    )
+    add_common_target_args(p_viz)
+    p_viz.add_argument("--report", default="", help="Path to causim.report.v1 JSON report")
+    p_viz.add_argument("--trace", default="", help="Path to Perfetto JSON trace")
+    p_viz.add_argument(
+        "-o",
+        "--out",
+        default="",
+        help="Output HTML file path (defaults to .causim/timeline.html)",
+    )
+    p_viz.add_argument("--title", default="", help="Custom timeline page title")
+    p_viz.add_argument(
+        "--raw",
+        action="store_true",
+        help="Prefer un-shrunk .causim/last_failure.json over .causim/last_shrunk.json",
+    )
+    p_viz.add_argument("--open", action="store_true", help="Open generated HTML in default browser")
+    p_viz.set_defaults(func=cmd_viz)
 
     # status
     p_status = sub.add_parser("status", help="Show resolved causim.json, binary, and artifacts")
