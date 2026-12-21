@@ -127,6 +127,18 @@ def build_runtime_cfg(
     if cmd_template is None:
         cmd_template = str(manifest.get("cmd_template", ""))
 
+    raw_profile = getattr(args, "profile", None)
+    if raw_profile:
+        profile_p = resolve_path(Path.cwd(), raw_profile)
+        profile = str(profile_p) if profile_p else ""
+    elif manifest.get("profile"):
+        profile_p = resolve_path(base_dir, str(manifest["profile"]))
+        profile = str(profile_p) if profile_p else ""
+    else:
+        profile = ""
+    if profile and not Path(profile).is_file():
+        raise FileNotFoundError(f"Profile config not found: {profile}")
+
     state_dir = resolve_path(base_dir, manifest.get("state_dir", ".causim"))
     regressions_dir = resolve_path(base_dir, manifest.get("regressions_dir", "regressions"))
 
@@ -142,6 +154,7 @@ def build_runtime_cfg(
         "native_sim": backend == "zephyr-nsi",
         "binary": binary,
         "mode": mode,
+        "profile": profile,
         "cmd_template": cmd_template,
         "default_seeds": int(manifest.get("default_seeds", 200)),
         "default_jobs": int(manifest.get("default_jobs", 0) or (os.cpu_count() or 4)),
@@ -168,6 +181,7 @@ def load_regression_script(path: Path) -> dict[str, Any]:
             "seed": int(doc.get("seed", 1)),
             "script": [int(x) for x in (script or [])],
             "mode": str(doc.get("mode", "")),
+            "profile": str(doc.get("profile", "")),
             "reason": str(doc.get("reason", "")),
             "env": doc.get("env") or {},
             "name": path.stem,
@@ -178,6 +192,7 @@ def load_regression_script(path: Path) -> dict[str, Any]:
         "seed": 1,
         "script": script,
         "mode": "",
+        "profile": "",
         "reason": "",
         "env": {},
         "name": path.stem,
@@ -191,9 +206,11 @@ def build_single_cmd(
     mode_override: str | None = None,
     report_path: str | None = None,
     trace_path: str | None = None,
+    profile_override: str | None = None,
 ) -> list[str]:
     binary = cfg["binary"]
     mode = cfg["mode"] if mode_override is None else mode_override
+    profile = cfg["profile"] if profile_override is None else profile_override
     cmd_template = cfg["cmd_template"]
 
     if cmd_template:
@@ -205,6 +222,7 @@ def build_single_cmd(
             script=script_csv or "",
             report=report_path or "",
             trace=trace_path or "",
+            profile=profile or "",
         )
         return shlex.split(rendered)
 
@@ -213,6 +231,8 @@ def build_single_cmd(
 
     if cfg["native_sim"]:
         cmd = [binary, f"--causim-seed={seed}"]
+        if profile:
+            cmd.append(f"--causim-config={profile}")
         if script_csv is not None:
             cmd.append(f"--causim-script={script_csv}")
         if report_path:
@@ -225,6 +245,8 @@ def build_single_cmd(
     if mode:
         cmd.extend(["--mode", mode])
     cmd.extend(["--seed", str(seed)])
+    if profile:
+        cmd.extend(["--causim-config", profile])
     if script_csv is not None:
         cmd.extend(["--script", script_csv])
     if report_path:
@@ -356,7 +378,8 @@ static void on_step(causim_sim_t *sim, uint64_t step, void *arg) {
 }
 
 static int run_one(uint64_t seed, bool bug_demo, const char *script_csv,
-                   const char *report_path, const char *trace_path) {
+                   const char *config_path, const char *report_path,
+                   const char *trace_path) {
     causim_config_t cfg = causim_config_default();
     cfg.enable_trace = (trace_path != NULL && trace_path[0] != '\\0');
     causim_sim_t *sim = causim_sim_create(seed, &cfg);
@@ -387,6 +410,12 @@ static int run_one(uint64_t seed, bool bug_demo, const char *script_csv,
     };
     for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]); i++) {
         causim_scenario_add_action(&sc, &actions[i]);
+    }
+    if (config_path && config_path[0] != '\\0') {
+        if (causim_scenario_apply_config_file(&sc, config_path) != CAUSIM_OK) {
+            causim_sim_fail(sim, CAUSIM_ERR_INVALID_ARG,
+                            "Failed to apply --causim-config=%s", config_path);
+        }
     }
 
     if (script_csv && script_csv[0] != '\\0') {
@@ -431,6 +460,7 @@ int main(int argc, char **argv) {
     uint64_t fuzz = 1ULL;
     bool bug_demo = false;
     const char *script_csv = NULL;
+    const char *config_path = NULL;
     const char *report_path = NULL;
     const char *trace_path = NULL;
 
@@ -444,6 +474,9 @@ int main(int argc, char **argv) {
             bug_demo = (strcmp(m, "bug_demo") == 0);
         } else if (strcmp(argv[i], "--script") == 0 && i + 1 < argc) {
             script_csv = argv[++i];
+        } else if ((strcmp(argv[i], "--causim-config") == 0 ||
+                    strcmp(argv[i], "--profile") == 0) && i + 1 < argc) {
+            config_path = argv[++i];
         } else if (strcmp(argv[i], "--report") == 0 && i + 1 < argc) {
             report_path = argv[++i];
         } else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) {
@@ -452,7 +485,7 @@ int main(int argc, char **argv) {
     }
 
     for (uint64_t k = 0; k < fuzz; k++) {
-        int rc = run_one(seed + k, bug_demo, script_csv, report_path, trace_path);
+        int rc = run_one(seed + k, bug_demo, script_csv, config_path, report_path, trace_path);
         if (rc != 0) {
             return rc;
         }
@@ -875,6 +908,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     seed = args.seed
     script_csv = args.script
     mode_override = None
+    profile_override = None
     env = cfg["env"].copy()
 
     if args.replay:
@@ -885,6 +919,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             script_csv = ",".join(str(x) for x in reg["script"])
         if reg["mode"] and args.mode is None:
             mode_override = reg["mode"]
+        if reg.get("profile") and args.profile is None and Path(reg["profile"]).is_file():
+            profile_override = reg["profile"]
         for k, v in reg["env"].items():
             if str(k) not in cfg["env_overrides"]:
                 env[str(k)] = str(v)
@@ -906,6 +942,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         mode_override=mode_override,
         report_path=report_path,
         trace_path=trace_path,
+        profile_override=profile_override,
     )
     if args.verbose:
         print(f"[causim run] exec: {' '.join(shlex.quote(c) for c in cmd)}")
@@ -932,6 +969,7 @@ def _invoke_shrink(
     out_report: Path | None,
     out_trace: Path | None,
     match_sanitizer: bool = True,
+    match_bucket: str = "",
 ) -> int:
     cmd = [
         sys.executable,
@@ -943,9 +981,13 @@ def _invoke_shrink(
         cmd.append("--native-sim")
     if cfg["mode"]:
         cmd.extend(["--mode", cfg["mode"]])
+    if cfg.get("profile"):
+        cmd.extend(["--profile", cfg["profile"]])
     if cfg["cmd_template"]:
         cmd.extend(["--cmd-template", cfg["cmd_template"]])
-    if match_reason:
+    if match_bucket:
+        cmd.extend(["--match-bucket", match_bucket])
+    elif match_reason:
         cmd.extend(["--match-reason", match_reason])
     elif match_sanitizer:
         cmd.append("--match-sanitizer")
@@ -985,12 +1027,15 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     state_dir.mkdir(parents=True, exist_ok=True)
     fail_report = state_dir / "last_failure.json"
     fail_trace = state_dir / "last_trace.json"
-    for stale in (fail_report, fail_trace):
+    triage_dir = state_dir / "triage"
+    triage_json = triage_dir / "triage.json"
+    for stale in (fail_report, fail_trace, triage_json):
         if stale.exists():
             stale.unlink()
 
     seeds = args.seeds if args.seeds is not None else cfg["default_seeds"]
     jobs = args.jobs if args.jobs is not None else cfg["default_jobs"]
+    continue_on_fail = bool(args.continue_on_fail or (args.max_failures and args.max_failures > 0))
 
     cmd = [
         sys.executable,
@@ -1004,6 +1049,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     ]
     if args.trace_on_fail:
         cmd.extend(["--trace-on-fail", str(fail_trace)])
+    if cfg.get("profile"):
+        cmd.extend(["--profile", cfg["profile"]])
     if cfg["native_sim"]:
         cmd.append("--native-sim")
     elif args.isolate or cfg["isolate"]:
@@ -1012,6 +1059,11 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         cmd.extend(["--mode", cfg["mode"]])
     if cfg["cmd_template"]:
         cmd.extend(["--cmd-template", cfg["cmd_template"]])
+    if continue_on_fail:
+        cmd.append("--continue-on-fail")
+        cmd.extend(["--triage-dir", str(triage_dir)])
+        if args.max_failures and args.max_failures > 0:
+            cmd.extend(["--max-failures", str(args.max_failures)])
 
     rc = subprocess.run(cmd, env=cfg["env"]).returncode
 
@@ -1021,18 +1073,70 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         "backend": cfg["backend"],
         "binary": cfg["binary"],
         "mode": cfg["mode"],
+        "profile": cfg.get("profile", ""),
         "env_overrides": parse_env_pairs(args.env),
         "seeds": seeds,
         "start_seed": args.start_seed,
         "passed": rc == 0,
         "failure_report": str(fail_report) if fail_report.exists() else "",
         "failure_trace": str(fail_trace) if fail_trace.exists() else "",
+        "triage": str(triage_json) if triage_json.is_file() else "",
     }
     (state_dir / "last_run.json").write_text(
         json.dumps(meta, indent=2) + "\n", encoding="utf-8"
     )
 
     if rc != 0 and (args.auto_shrink or args.save_regression is not None):
+        if continue_on_fail and triage_json.is_file():
+            triage_doc = json.loads(triage_json.read_text(encoding="utf-8"))
+            buckets = triage_doc.get("buckets") or []
+            if not buckets:
+                return rc
+            reg_dir: Path = cfg["regressions_dir"]
+            if args.save_regression is not None:
+                reg_dir.mkdir(parents=True, exist_ok=True)
+            prefix = (args.save_regression or "bug").removesuffix(".script")
+            print(f"[causim sweep] Auto-shrinking {len(buckets)} unique bug bucket(s)...")
+            for b in buckets:
+                b_idx = int(b.get("index", 1))
+                b_rep = Path(b.get("report") or "")
+                if not b_rep.is_file() or b_rep.stat().st_size == 0:
+                    continue
+                if args.save_regression is not None:
+                    b_out_script = reg_dir / f"{prefix}_b{b_idx:02d}.script"
+                else:
+                    b_out_script = triage_dir / f"bucket_{b_idx:02d}.script"
+                b_out_rep = triage_dir / f"bucket_{b_idx:02d}_shrunk.json"
+                b_out_tr = (triage_dir / f"bucket_{b_idx:02d}_shrunk_trace.json") if args.trace_on_fail else None
+                b_rc = _invoke_shrink(
+                    cfg,
+                    report_path=b_rep,
+                    match_reason=args.match_reason or "",
+                    match_bucket="" if args.match_reason else str(b.get("bucket_id") or ""),
+                    max_trials=args.max_trials,
+                    out_script=b_out_script,
+                    out_report=b_out_rep,
+                    out_trace=b_out_tr,
+                )
+                if b_rc == 0:
+                    b["shrunk_script"] = str(b_out_script)
+                    b["shrunk_report"] = str(b_out_rep) if b_out_rep.is_file() else ""
+                    if b_out_tr and b_out_tr.is_file():
+                        b["shrunk_trace"] = str(b_out_tr)
+                    try:
+                        sdoc = json.loads(b_out_script.read_text(encoding="utf-8"))
+                        b["shrunk_steps"] = int(sdoc.get("shrunk_steps", len(sdoc.get("script") or [])))
+                    except (OSError, json.JSONDecodeError, ValueError):
+                        pass
+                    if b_idx == 1:
+                        shutil.copyfile(b_out_script, state_dir / "last_min.script")
+                        if b_out_rep.is_file():
+                            shutil.copyfile(b_out_rep, state_dir / "last_shrunk.json")
+                        if b_out_tr and b_out_tr.is_file():
+                            shutil.copyfile(b_out_tr, state_dir / "last_shrunk_trace.json")
+            triage_json.write_text(json.dumps(triage_doc, indent=2) + "\n", encoding="utf-8")
+            return rc
+
         if not fail_report.exists() or fail_report.stat().st_size == 0:
             print(
                 "[causim sweep] Target failed but did not emit a JSON report; skipping auto-shrink.",
@@ -1043,7 +1147,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         out_script = state_dir / "last_min.script"
         out_report = state_dir / "last_shrunk.json"
         if args.save_regression is not None:
-            reg_dir: Path = cfg["regressions_dir"]
+            reg_dir = cfg["regressions_dir"]
             reg_dir.mkdir(parents=True, exist_ok=True)
             reg_name = args.save_regression
             if not reg_name:
@@ -1087,7 +1191,7 @@ def cmd_shrink(args: argparse.Namespace) -> int:
         )
         return 2
 
-    # Inherit mode / env overrides from the last failing sweep when shrinking default report
+    # Inherit mode / profile / env overrides from the last failing sweep when shrinking default report
     if not args.report:
         last_run = state_dir / "last_run.json"
         if last_run.is_file():
@@ -1095,6 +1199,8 @@ def cmd_shrink(args: argparse.Namespace) -> int:
                 meta = json.loads(last_run.read_text(encoding="utf-8"))
                 if args.mode is None and meta.get("mode"):
                     cfg["mode"] = str(meta["mode"])
+                if not args.profile and meta.get("profile") and Path(meta["profile"]).is_file():
+                    cfg["profile"] = str(meta["profile"])
                 for k, v in (meta.get("env_overrides") or {}).items():
                     if k not in cfg["env_overrides"]:
                         cfg["env"][str(k)] = str(v)
@@ -1154,6 +1260,9 @@ def cmd_replay(args: argparse.Namespace) -> int:
         reg = load_regression_script(sf)
         script_csv = ",".join(str(x) for x in reg["script"])
         mode_override = args.mode if args.mode is not None else (reg["mode"] or cfg["mode"])
+        profile_override = cfg["profile"]
+        if args.profile is None and reg.get("profile") and Path(reg["profile"]).is_file():
+            profile_override = reg["profile"]
         env = cfg["env"].copy()
         for k, v in reg["env"].items():
             if str(k) not in cfg["env_overrides"]:
@@ -1164,6 +1273,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
             seed=reg["seed"],
             script_csv=script_csv,
             mode_override=mode_override,
+            profile_override=profile_override,
         )
         proc = subprocess.run(cmd, capture_output=True, text=True, env=sanitizer_env(env))
         ok = (proc.returncode != 0) if args.expect_fail else (proc.returncode == 0)
@@ -1199,6 +1309,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"  binary       : {cfg['binary'] or '(unset)'} ({'found' if bin_exists else 'missing'})")
     if cfg["mode"]:
         print(f"  mode         : {cfg['mode']}")
+    if cfg.get("profile"):
+        print(f"  profile      : {cfg['profile']}")
 
     reg_count = len(list(reg_dir.glob("*.script"))) if reg_dir.is_dir() else 0
     print(f"  regressions  : {reg_count} script(s) in {reg_dir}")
@@ -1220,6 +1332,15 @@ def cmd_status(args: argparse.Namespace) -> int:
                         print(f"  last_crash   : {fdoc['crash']['summary']}")
                 except (OSError, json.JSONDecodeError):
                     pass
+        if meta.get("triage") and Path(meta["triage"]).is_file():
+            try:
+                tdoc = json.loads(Path(meta["triage"]).read_text(encoding="utf-8"))
+                print(
+                    f"  last_triage  : {tdoc.get('unique_buckets', 0)} unique bucket(s) "
+                    f"from {tdoc.get('total_failures', 0)} failure(s) ({meta['triage']})"
+                )
+            except (OSError, json.JSONDecodeError):
+                pass
     else:
         print("  last_sweep   : (none)")
     return 0
@@ -1335,6 +1456,11 @@ def add_common_target_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--bin", default=None, help="Override target binary path")
     p.add_argument("--mode", default=None, help="Override --mode argument")
+    p.add_argument(
+        "--profile",
+        default=None,
+        help="Declarative JSON scenario/fault profile (--causim-config)",
+    )
     p.add_argument("--cmd-template", default=None, help="Override custom command template")
     p.add_argument(
         "--env",
@@ -1420,6 +1546,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sweep.add_argument("--match-reason", default="", help="Pin auto-shrink to this reason substring")
     p_sweep.add_argument("--max-trials", type=int, default=0, help="Max shrink trials (0=unlimited)")
+    p_sweep.add_argument(
+        "--continue-on-fail",
+        action="store_true",
+        help="Classify and deduplicate all failing seeds into unique bug buckets (with per-bucket auto-shrinking)",
+    )
+    p_sweep.add_argument(
+        "--max-failures",
+        type=int,
+        default=0,
+        help="Max failing seeds to classify in --continue-on-fail mode (0=unlimited)",
+    )
     p_sweep.add_argument(
         "--save-regression",
         nargs="?",

@@ -40,7 +40,7 @@ Causim **does not** re-implement fake RTOS headers. Instead, it attaches cleanly
   4. `causim_poison` & `causim_canary_guard_t` — Stale memory poison leak & leading/trailing OOB canary checks
   5. `causim_liveness_oracle_t` — Per-service progress watchdog & head-of-line starvation detection
 - **ASan / UBSan & Crash-Safe Auto-Shrinking** — Incremental action-script checkpointing (zero overhead during normal sweeps) ensures even mid-action `ASan`, `UBSan`, `SIGSEGV`, `SIGABRT`, or assertion crashes retain the exact `action_script` and automatically Delta-Debug (`ddmin`) down to a minimal 2–5 step `.script` regression fixture.
-- **Unified Zero-Dependency CLI (`causim`)** — One workflow (`init` → `build` → `run` → `sweep` → `shrink` → `replay` → `viz` → `status`) backed by `causim.json` project manifests and an offline interactive HTML causal timeline visualizer.
+- **Unified Zero-Dependency CLI (`causim`)** — One workflow (`init` → `build` → `run` → `sweep` → `shrink` → `replay` → `viz` → `status`) backed by `causim.json` manifests, runtime JSON chaos profiles (`--profile`), multi-bug failure deduplication (`--continue-on-fail`), and an offline interactive HTML causal timeline visualizer.
 
 ## Architecture
 
@@ -104,6 +104,12 @@ causim build
 
 # Parallel seed sweep with automatic shrinking, trace capture & regression archiving
 causim sweep --seeds 200 --trace-on-fail --auto-shrink --save-regression my_bug
+
+# Multi-bug nightly sweep: deduplicate all failures into unique buckets & shrink each one
+causim sweep --seeds 2000 --continue-on-fail --auto-shrink --save-regression nightly
+
+# Tune weights, step counts & fault gates at runtime without recompiling C
+causim sweep --profile profiles/irq_storm.json --seeds 500
 
 # Generate an offline interactive HTML causal timeline (.causim/timeline.html)
 causim viz
@@ -206,7 +212,7 @@ python3 tools/causim_viz.py --report report.json --trace fail.json --out timelin
 ## Documentation & Roadmap
 
 - **[User & AI Test Authoring Guide (`docs/USER_GUIDE.md`)](docs/USER_GUIDE.md)** — End-to-end patterns and copy-paste templates for `native_sim`, QEMU Co-Sim, all 5 bricks, fault gates, shrinking, and visualization.
-- **[Architecture & Roadmap (`docs/PLAN.md`)](docs/PLAN.md)** — Design principles, delivered milestones (`v0.3`–`v0.4c`, unified CLI, ASan/UBSan crash-safe shrinking, offline `causim viz`), and upcoming work (`--causim-config` + multi-bug deduplication, Coverage/State-Guided DST, PCT concurrency perturbation).
+- **[Architecture & Roadmap (`docs/PLAN.md`)](docs/PLAN.md)** — Design principles, delivered milestones (`v0.3`–`v0.4c`, unified CLI, ASan/UBSan crash-safe shrinking, offline `causim viz`, `--profile` runtime JSON configs, multi-bug triage), and upcoming work (Coverage/State-Guided DST, PCT concurrency perturbation).
 
 ## License
 

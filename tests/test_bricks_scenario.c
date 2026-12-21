@@ -495,11 +495,80 @@ static void test_shrinkers_and_csv_parser(void) {
     TEST_CHECK(mstats.initial_len == 24U && mstats.final_len == 2U);
 }
 
+static void test_declarative_config_profile(void) {
+    causim_sim_t *sim = make_external_sim(9ULL);
+    causim_scenario_t sc;
+    demo_sc_state_t st;
+    setup_demo_scenario(sim, &sc, &st);
+
+    const char *json =
+        "{\n"
+        "  \"schema\": \"causim.profile.v1\",\n"
+        "  \"description\": \"override weights, steps, and gate\",\n"
+        "  \"extra_nested\": {\"arr\": [1, true, null, \"x\\ny\"], \"neg\": -3.5e2},\n"
+        "  \"steps\": 12,\n"
+        "  \"actions\": {\n"
+        "    \"emit_low\": {\"weight\": 0, \"cooldown_steps\": 3, \"is_fault\": true},\n"
+        "    \"emit_crit\": 7,\n"
+        "    \"nonexistent_action\": 99\n"
+        "  },\n"
+        "  \"fault_gates\": {\n"
+        "    \"consumer_stall\": {\"mode\": \"MASK64\", \"mask64\": \"0x24\", \"max_hits\": 5, \"cooldown_calls\": 1},\n"
+        "    \"missing_gate\": {\"mode\": \"OFF\"}\n"
+        "  }\n"
+        "}\n";
+
+    TEST_CHECK(causim_scenario_apply_config_json(&sc, json) == CAUSIM_OK);
+    TEST_CHECK(causim_scenario_effective_steps(&sc, 999ULL) == 12ULL);
+    TEST_CHECK(sc.actions[0].weight == 0U);
+    TEST_CHECK(sc.actions[0].cooldown_steps == 3U);
+    TEST_CHECK(sc.actions[0].is_fault == true);
+    TEST_CHECK(sc.actions[1].weight == 7U);
+    TEST_CHECK(st.stall_gate.mode == CAUSIM_FAULT_MASK64);
+    TEST_CHECK(st.stall_gate.mask64 == 0x24ULL);
+    TEST_CHECK(st.stall_gate.max_hits == 5ULL);
+    TEST_CHECK(st.stall_gate.cooldown_calls == 1ULL);
+
+    /* Verify fault gate actually fires on bits 2 and 5 */
+    bool hits[8];
+    for (int i = 0; i < 8; ++i) {
+        hits[i] = causim_fault_gate_should_fire(&st.stall_gate, sim);
+    }
+    TEST_CHECK(!hits[0] && !hits[1] && hits[2] && !hits[3] && !hits[4] && hits[5]);
+    TEST_CHECK(st.stall_gate.fired_mask64 == 0x24ULL);
+
+    /* Verify causim_scenario_run honors config_steps_override (12 instead of 200)
+     * and never picks emit_low (weight == 0). */
+    TEST_CHECK(causim_scenario_run(&sc, 200ULL) == CAUSIM_OK);
+    TEST_CHECK(sc.total_steps_executed == 12ULL);
+    TEST_CHECK(sc.actions[0].exec_count == 0ULL);
+
+    /* Verify file loader & malformed JSON rejection */
+    const char *tmp_cfg = "/tmp/causim_test_profile.json";
+    FILE *fp = fopen(tmp_cfg, "w");
+    TEST_CHECK(fp != NULL);
+    fputs("{\"steps\": 5, \"fault_gates\": {\"consumer_stall\": {\"mode\": \"PROB_PPM\", \"prob_ppm\": 250000}}}", fp);
+    fclose(fp);
+    TEST_CHECK(causim_scenario_apply_config_file(&sc, tmp_cfg) == CAUSIM_OK);
+    TEST_CHECK(causim_scenario_effective_steps(&sc, 100ULL) == 5ULL);
+    TEST_CHECK(st.stall_gate.mode == CAUSIM_FAULT_PROB_PPM);
+    TEST_CHECK(st.stall_gate.prob_ppm == 250000U);
+    remove(tmp_cfg);
+
+    TEST_CHECK(causim_scenario_apply_config_json(&sc, "{broken") == CAUSIM_ERR_INVALID_ARG);
+    TEST_CHECK(causim_scenario_apply_config_json(&sc, "{\"steps\": 1} trailing") == CAUSIM_ERR_INVALID_ARG);
+    TEST_CHECK(causim_scenario_apply_config_json(&sc, "{\"fault_gates\":{\"consumer_stall\":{\"mode\":\"BAD\"}}}") == CAUSIM_ERR_INVALID_ARG);
+    TEST_CHECK(causim_scenario_apply_config_file(&sc, "/tmp/causim_does_not_exist_999.json") == CAUSIM_ERR_IO);
+
+    causim_sim_destroy(sim);
+}
+
 static int run_cli_mode(int argc, char **argv) {
     uint64_t seed = 777ULL;
     const char *script_csv = NULL;
     const char *report_path = NULL;
     const char *trace_path = NULL;
+    const char *config_path = NULL;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
@@ -510,6 +579,9 @@ static int run_cli_mode(int argc, char **argv) {
             report_path = argv[++i];
         } else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) {
             trace_path = argv[++i];
+        } else if ((strcmp(argv[i], "--causim-config") == 0 || strcmp(argv[i], "--profile") == 0) &&
+                   i + 1 < argc) {
+            config_path = argv[++i];
         }
     }
 
@@ -517,6 +589,10 @@ static int run_cli_mode(int argc, char **argv) {
     causim_scenario_t sc;
     demo_sc_state_t st;
     setup_demo_scenario(sim, &sc, &st);
+    if (config_path && causim_scenario_apply_config_file(&sc, config_path) != CAUSIM_OK) {
+        causim_sim_destroy(sim);
+        return 2;
+    }
 
     if (script_csv) {
         uint32_t ids[CAUSIM_SCENARIO_MAX_HISTORY];
@@ -557,6 +633,7 @@ int main(int argc, char **argv) {
     test_liveness_oracle();
     test_scenario_and_json_report();
     test_shrinkers_and_csv_parser();
+    test_declarative_config_profile();
     printf("[test_bricks_scenario] ALL PASSED\n");
     return 0;
 }

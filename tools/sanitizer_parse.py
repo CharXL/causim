@@ -259,3 +259,117 @@ def enrich_crash_report(
     tmp_rp.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     tmp_rp.replace(rp)
     return crash
+
+
+@dataclass(frozen=True)
+class FailureSignature:
+    """Canonical failure classification used for multi-bug deduplication & shrinking."""
+
+    bucket_id: str      # Stable dedup key, e.g. 'ASan:heap-buffer-overflow' or 'INVARIANT_VIOLATION:...'
+    status: str         # 'CRASH', 'INVARIANT_VIOLATION', 'DEADLOCK', 'FAILED', etc.
+    reason: str         # Concrete human-readable reason from this specific failing seed
+    match_token: str    # Short stable substring (useful for display / --match-reason)
+    is_crash: bool = False
+
+
+_FAIL_REASON_RE = re.compile(r"reason\s*=\s*(.+)")
+_FAIL_COLON_RE = re.compile(r"^\s*reason:\s*(.+)", re.MULTILINE)
+_STATUS_RE = re.compile(r"status\s*=\s*([A-Z0-9_]+)")
+
+
+def canonicalize_reason(reason: str) -> str:
+    """Strip volatile per-seed numbers/hex addresses so identical bugs share one bucket_id."""
+    s = " ".join((reason or "").strip().split())
+    if not s:
+        return "UNKNOWN"
+    s = re.sub(r"\b0x[0-9a-fA-F]+\b", "0x*", s)
+    s = re.sub(r"\b([A-Za-z_][A-Za-z0-9_]*)=-?\d+\b", r"\1=*", s)
+    s = re.sub(r"\[\d+\]", "[*]", s)
+    s = re.sub(r"\b-?\d+\b", "*", s)
+    if len(s) > 120:
+        s = s[:120].rstrip()
+    return s
+
+
+def extract_match_token(reason: str) -> str:
+    """Extract a concise stable substring from a failure reason."""
+    cleaned = re.sub(r"\([^)]*\)", " ", reason or "")
+    cleaned = re.sub(r"\b0x[0-9a-fA-F]+\b", "|", cleaned)
+    cleaned = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*=-?\d+\b", "|", cleaned)
+    cleaned = re.sub(r"\b-?\d+\b", "|", cleaned)
+    segs = [seg.strip(" :,;-") for seg in cleaned.split("|")]
+    candidates = [seg for seg in segs if sum(ch.isalpha() for ch in seg) >= 4]
+    if not candidates:
+        return (reason or "").strip()[:48]
+    best = max(candidates, key=len)
+    return best[:48]
+
+
+def classify_failure(
+    returncode: int,
+    output: str = "",
+    report_doc: dict[str, Any] | None = None,
+) -> FailureSignature:
+    """Classify any failing run into a deterministic deduplication bucket."""
+    crash = detect_crash(returncode, output or "")
+    if crash is None and isinstance(report_doc, dict) and isinstance(report_doc.get("crash"), dict):
+        cdict = report_doc["crash"]
+        tool = str(cdict.get("tool") or "CRASH")
+        kind = str(cdict.get("kind") or "unknown")
+        summary = str(cdict.get("summary") or f"{tool}: {kind}")
+        token = str(cdict.get("match_token") or f"{tool}: {kind}")
+        return FailureSignature(
+            bucket_id=f"{tool}:{kind}",
+            status="CRASH",
+            reason=summary,
+            match_token=token,
+            is_crash=True,
+        )
+
+    if crash is not None:
+        return FailureSignature(
+            bucket_id=f"{crash.tool}:{crash.kind}",
+            status="CRASH",
+            reason=crash.summary,
+            match_token=crash.match_token,
+            is_crash=True,
+        )
+
+    status = ""
+    reason = ""
+    if isinstance(report_doc, dict) and not report_doc.get("passed", True):
+        status = str(report_doc.get("status") or "")
+        reason = str(report_doc.get("reason") or "")
+
+    if not status and output:
+        m_st = _STATUS_RE.search(output)
+        if m_st:
+            status = m_st.group(1)
+
+    if (not reason or reason == "PASS") and output:
+        m_r = _FAIL_REASON_RE.search(output) or _FAIL_COLON_RE.search(output)
+        if m_r:
+            reason = m_r.group(1).strip()
+        else:
+            for line in output.splitlines():
+                ls = line.strip()
+                if ls and ("FAIL" in ls or "ERROR" in ls or "Error" in ls):
+                    reason = ls
+                    break
+            if not reason:
+                non_empty = [ln.strip() for ln in output.splitlines() if ln.strip()]
+                reason = non_empty[-1] if non_empty else f"exit_code={returncode}"
+
+    if not status or status == "OK":
+        status = "FAILED"
+    if not reason:
+        reason = f"exit_code={returncode}"
+
+    canon = canonicalize_reason(reason)
+    return FailureSignature(
+        bucket_id=f"{status}:{canon}",
+        status=status,
+        reason=reason,
+        match_token=extract_match_token(reason),
+        is_crash=False,
+    )

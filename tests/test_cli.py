@@ -632,6 +632,259 @@ int main(int argc, char **argv) {
             self.assertIn("last_failure.json", r.stdout)
             self.assertTrue(raw_html.is_file())
 
+    def test_declarative_profile_runtime_overrides(self) -> None:
+        """Verify --profile / --causim-config overrides weights, steps & gates without recompiling."""
+        with tempfile.TemporaryDirectory(prefix="causim_prof_") as tmp:
+            proj = Path(tmp) / "prof_fw"
+            r = run_cli(["init", str(proj), "--backend", "standalone"])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = run_cli(["build"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            # Profile 1: disable emit_low (weight=0) and override steps=15 -> bug_demo passes without recompile!
+            safe_prof = proj / "safe_profile.json"
+            safe_prof.write_text(
+                json.dumps(
+                    {
+                        "schema": "causim.profile.v1",
+                        "steps": 15,
+                        "actions": {"emit_low": {"weight": 0}, "emit_crit": 5, "drain": 5},
+                        "fault_gates": {"consumer_stall": {"mode": "OFF"}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            r = run_cli(
+                ["run", "--mode", "bug_demo", "--seed", "4", "--profile", str(safe_prof), "--report"],
+                cwd=proj,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            rep = json.loads((proj / ".causim" / "last_report.json").read_text(encoding="utf-8"))
+            self.assertTrue(rep["passed"])
+            self.assertEqual(rep["scenario"]["executed_steps"], 15)
+            self.assertEqual(rep["scenario"]["actions"][0]["count"], 0)
+
+            r = run_cli(
+                ["sweep", "--mode", "bug_demo", "--profile", str(safe_prof), "--seeds", "30", "--jobs", "2"],
+                cwd=proj,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            # Profile 2: disable drain and force consumer_stall MASK64 -> triggers bug_demo & saves profile in .script
+            chaos_prof = proj / "chaos_profile.json"
+            chaos_prof.write_text(
+                json.dumps(
+                    {
+                        "schema": "causim.profile.v1",
+                        "steps": 25,
+                        "actions": {"emit_low": 10, "emit_crit": 5, "drain": 0},
+                        "fault_gates": {"consumer_stall": {"mode": "MASK64", "mask64": "0x3"}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            r = run_cli(
+                [
+                    "sweep",
+                    "--mode", "bug_demo",
+                    "--profile", str(chaos_prof),
+                    "--seeds", "15",
+                    "--jobs", "2",
+                    "--auto-shrink",
+                    "--save-regression", "prof_starve",
+                ],
+                cwd=proj,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            reg_path = proj / "regressions" / "prof_starve.script"
+            self.assertTrue(reg_path.is_file(), r.stdout + r.stderr)
+            reg = json.loads(reg_path.read_text(encoding="utf-8"))
+            self.assertEqual(reg["script"], [0, 0, 0, 0, 1])
+            self.assertEqual(Path(reg["profile"]).resolve(), chaos_prof.resolve())
+
+            # Replay archived regression automatically applies saved profile
+            r = run_cli(["replay", "--expect-fail"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("passed=1 failed=0", r.stdout)
+
+    def test_multi_bug_continue_on_fail_dedup_and_per_bucket_shrink(self) -> None:
+        """Verify --continue-on-fail buckets 3 distinct bugs and shrinks each bucket without drift."""
+        multi_bug_c = r"""
+#include "causim/causim.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef struct {
+    int alpha_streak;
+    int beta_streak;
+    int crash_streak;
+    int seq;
+} mb_ctx_t;
+
+static void act_noop(causim_sim_t *sim, uint64_t step, void *arg) {
+    (void)sim; (void)step;
+    mb_ctx_t *c = (mb_ctx_t *)arg;
+    c->seq++;
+}
+
+static void act_alpha(causim_sim_t *sim, uint64_t step, void *arg) {
+    (void)step;
+    mb_ctx_t *c = (mb_ctx_t *)arg;
+    c->seq++;
+    c->alpha_streak++;
+    if (c->alpha_streak >= 2) {
+        causim_sim_fail(sim, CAUSIM_ERR_INVARIANT,
+                        "bug_alpha: item_id=%d QUEUE_OVERFLOW (depth=%d)", c->seq, c->alpha_streak);
+    }
+}
+
+static void act_beta(causim_sim_t *sim, uint64_t step, void *arg) {
+    (void)step;
+    mb_ctx_t *c = (mb_ctx_t *)arg;
+    c->seq++;
+    c->beta_streak++;
+    if (c->beta_streak >= 2) {
+        causim_sim_fail(sim, CAUSIM_ERR_FSM,
+                        "bug_beta: seq=%d STATE_CORRUPT (addr=0x%x)", c->seq, (unsigned)(0x1000 + c->seq));
+    }
+}
+
+static void act_crash(causim_sim_t *sim, uint64_t step, void *arg) {
+    (void)sim; (void)step;
+    mb_ctx_t *c = (mb_ctx_t *)arg;
+    c->seq++;
+    c->crash_streak++;
+    if (c->crash_streak >= 2) {
+        fprintf(stderr,
+                "==99==ERROR: AddressSanitizer: heap-use-after-free on address 0x602000000010\n"
+                "    #0 0x401234 in act_crash src/main.c:48\n");
+        fflush(stderr);
+        _Exit(77);
+    }
+}
+
+static void on_step(causim_sim_t *sim, uint64_t step, void *arg) {
+    (void)arg;
+    (void)causim_sim_step_to_ns(sim, (step + 1ULL) * 1000ULL);
+}
+
+int main(int argc, char **argv) {
+    uint64_t seed = 1ULL, fuzz = 1ULL;
+    const char *script_csv = NULL, *report_path = NULL, *trace_path = NULL, *cfg_path = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) seed = strtoull(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--fuzz") == 0 && i + 1 < argc) fuzz = strtoull(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--script") == 0 && i + 1 < argc) script_csv = argv[++i];
+        else if (strcmp(argv[i], "--report") == 0 && i + 1 < argc) report_path = argv[++i];
+        else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) trace_path = argv[++i];
+        else if (strcmp(argv[i], "--causim-config") == 0 && i + 1 < argc) cfg_path = argv[++i];
+    }
+
+    for (uint64_t k = 0; k < fuzz; k++) {
+        uint64_t s = seed + k;
+        causim_config_t cfg = causim_config_default();
+        cfg.enable_trace = (trace_path && trace_path[0]);
+        causim_sim_t *sim = causim_sim_create(s, &cfg);
+        mb_ctx_t ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        causim_scenario_t sc;
+        causim_scenario_init(&sc, sim, "multi_bug");
+        causim_scenario_set_step_hook(&sc, on_step, &ctx);
+        if (report_path && report_path[0]) {
+            causim_scenario_set_checkpoint_report(&sc, report_path);
+        }
+        const causim_scenario_action_cfg_t acts[] = {
+            { .name = "noop",  .weight = 40U, .run = act_noop,  .ctx = &ctx },
+            { .name = "alpha", .weight = 20U, .run = act_alpha, .ctx = &ctx },
+            { .name = "beta",  .weight = 20U, .run = act_beta,  .ctx = &ctx },
+            { .name = "crash", .weight = 20U, .run = act_crash, .ctx = &ctx },
+        };
+        for (size_t i = 0; i < 4; i++) causim_scenario_add_action(&sc, &acts[i]);
+        if (cfg_path && cfg_path[0]) {
+            (void)causim_scenario_apply_config_file(&sc, cfg_path);
+        }
+        if (script_csv && script_csv[0]) {
+            uint32_t ids[256];
+            size_t n = 0;
+            causim_script_parse_csv(script_csv, ids, 256U, &n);
+            (void)causim_scenario_run_script(&sc, ids, n);
+        } else {
+            (void)causim_scenario_run(&sc, 25ULL);
+        }
+        if (report_path && report_path[0]) (void)causim_report_export_json(sim, &sc, report_path);
+        if (trace_path && trace_path[0]) (void)causim_trace_export_perfetto(causim_sim_trace(sim), trace_path);
+        causim_run_result_t r = causim_sim_result(sim);
+        causim_sim_destroy(sim);
+        if (r.status != CAUSIM_OK) {
+            fprintf(stderr, "[FAIL] seed=%llu status=%s reason=%s\n",
+                    (unsigned long long)s, causim_status_str(r.status), r.reason);
+            return 1;
+        }
+    }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="causim_triage_") as tmp:
+            proj = Path(tmp) / "multi_fw"
+            r = run_cli(["init", str(proj), "--backend", "standalone"])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            (proj / "src" / "main.c").write_text(multi_bug_c, encoding="utf-8")
+
+            r = run_cli(["build"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            # Single sweep discovers, deduplicates, and shrinks all 3 unique bugs
+            r = run_cli(
+                [
+                    "sweep",
+                    "--seeds", "60",
+                    "--jobs", "4",
+                    "--batch", "10",
+                    "--continue-on-fail",
+                    "--trace-on-fail",
+                    "--auto-shrink",
+                    "--save-regression", "multi",
+                ],
+                cwd=proj,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("3 unique bug bucket(s)", r.stdout)
+
+            triage_path = proj / ".causim" / "triage" / "triage.json"
+            self.assertTrue(triage_path.is_file())
+            triage = json.loads(triage_path.read_text(encoding="utf-8"))
+            self.assertEqual(triage["schema"], "causim.triage.v1")
+            self.assertEqual(triage["unique_buckets"], 3)
+            self.assertGreaterEqual(triage["total_failures"], 30)
+
+            shrunk_scripts = []
+            for b in triage["buckets"]:
+                sp = Path(b["shrunk_script"])
+                self.assertTrue(sp.is_file())
+                sdoc = json.loads(sp.read_text(encoding="utf-8"))
+                shrunk_scripts.append(sdoc["script"])
+
+            # Every unique bug shrunk cleanly to its exact 2-step trigger with zero cross-bucket drift
+            self.assertEqual(sorted(shrunk_scripts), [[1, 1], [2, 2], [3, 3]])
+
+            # Replay all 3 archived regressions
+            r = run_cli(["replay", "--expect-fail"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("passed=3 failed=0", r.stdout)
+
+            # Status reports triage summary
+            r = run_cli(["status"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("last_triage", r.stdout)
+            self.assertIn("3 unique bucket(s)", r.stdout)
+
+            # Zero-arg `causim viz` works seamlessly on bucket #1 shrunk artifacts
+            r = run_cli(["viz"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue((proj / ".causim" / "timeline.html").is_file())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

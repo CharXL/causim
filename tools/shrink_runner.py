@@ -19,9 +19,19 @@ import tempfile
 import time
 
 try:
-    from tools.sanitizer_parse import detect_crash, enrich_crash_report, sanitizer_env
+    from tools.sanitizer_parse import (
+        classify_failure,
+        detect_crash,
+        enrich_crash_report,
+        sanitizer_env,
+    )
 except ImportError:
-    from sanitizer_parse import detect_crash, enrich_crash_report, sanitizer_env
+    from sanitizer_parse import (
+        classify_failure,
+        detect_crash,
+        enrich_crash_report,
+        sanitizer_env,
+    )
 
 
 def format_script_csv(script: list[int]) -> str:
@@ -37,6 +47,7 @@ def build_cmd(
     mode: str | None,
     report_path: str | None = None,
     trace_path: str | None = None,
+    profile_path: str | None = None,
 ) -> list[str]:
     script_csv = format_script_csv(script)
     if cmd_template:
@@ -47,11 +58,14 @@ def build_cmd(
             script=script_csv,
             report=report_path or "",
             trace=trace_path or "",
+            profile=profile_path or "",
         )
         return shlex.split(rendered)
 
     if native_sim:
         cmd = [binary, f"--causim-seed={seed}", f"--causim-script={script_csv}"]
+        if profile_path:
+            cmd.append(f"--causim-config={profile_path}")
         if report_path:
             cmd.append(f"--causim-report={report_path}")
         if trace_path:
@@ -62,6 +76,8 @@ def build_cmd(
     if mode:
         cmd.extend(["--mode", mode])
     cmd.extend(["--seed", str(seed), "--script", script_csv])
+    if profile_path:
+        cmd.extend(["--causim-config", profile_path])
     if report_path:
         cmd.extend(["--report", report_path])
     if trace_path:
@@ -77,12 +93,14 @@ def trial_fails(
     cmd_template: str | None,
     mode: str | None,
     match_reason: str | None,
+    match_bucket: str | None = None,
+    profile_path: str | None = None,
 ) -> tuple[bool, str]:
     if not script:
         return False, ""
     report_tmp = None
     try:
-        if match_reason:
+        if match_reason or match_bucket:
             fd, report_tmp = tempfile.mkstemp(prefix="causim_shrink_", suffix=".json")
             os.close(fd)
         cmd = build_cmd(
@@ -93,6 +111,7 @@ def trial_fails(
             cmd_template,
             mode,
             report_path=report_tmp,
+            profile_path=profile_path,
         )
         proc = subprocess.run(cmd, capture_output=True, text=True, env=sanitizer_env())
         if proc.returncode == 0:
@@ -101,6 +120,7 @@ def trial_fails(
         raw_out = f"{proc.stdout}\n{proc.stderr}"
         crash = detect_crash(proc.returncode, raw_out)
 
+        rep_doc = None
         reason = ""
         if report_tmp and os.path.exists(report_tmp) and os.path.getsize(report_tmp) > 0:
             try:
@@ -109,10 +129,17 @@ def trial_fails(
                     if not rep_doc.get("passed", True):
                         reason = str(rep_doc.get("reason", ""))
             except (OSError, json.JSONDecodeError):
+                rep_doc = None
                 reason = ""
 
         if crash and (not reason or reason == "PASS"):
             reason = crash.summary
+
+        if match_bucket:
+            sig = classify_failure(proc.returncode, raw_out, rep_doc)
+            if sig.bucket_id != match_bucket:
+                return False, sig.reason
+            return True, sig.reason
 
         crash_token = crash.match_token if crash else ""
         combined = f"{reason}\n{crash_token}\n{raw_out}"
@@ -206,6 +233,7 @@ def main() -> int:
     parser.add_argument("--bin", required=True, help="Target binary path")
     parser.add_argument("--report", required=True, help="Failing causim.report.v1 JSON path")
     parser.add_argument("--mode", default="", help="Optional --mode argument")
+    parser.add_argument("--profile", default="", help="Optional declarative JSON profile (--causim-config)")
     parser.add_argument(
         "--native-sim",
         action="store_true",
@@ -214,12 +242,17 @@ def main() -> int:
     parser.add_argument(
         "--cmd-template",
         default="",
-        help="Custom template using {bin}, {seed}, {script}, {mode}, {report}, {trace}",
+        help="Custom template using {bin}, {seed}, {script}, {mode}, {report}, {trace}, {profile}",
     )
     parser.add_argument(
         "--match-reason",
         default="",
         help="Substring required in failure reason/output so shrinking stays on the same bug",
+    )
+    parser.add_argument(
+        "--match-bucket",
+        default="",
+        help="Exact canonical bucket_id (from causim triage) so shrinking stays on this exact bug",
     )
     parser.add_argument(
         "--match-sanitizer",
@@ -257,17 +290,27 @@ def main() -> int:
     action_names = {int(a["id"]): str(a["name"]) for a in sc.get("actions", [])}
     crash_meta = rep.get("crash") if isinstance(rep.get("crash"), dict) else None
     match_reason = args.match_reason or None
-    if not match_reason and args.match_sanitizer and crash_meta:
+    match_bucket = args.match_bucket or None
+    if not match_reason and not match_bucket and args.match_sanitizer and crash_meta:
         match_reason = str(crash_meta.get("match_token") or "") or None
     mode = args.mode or None
     cmd_template = args.cmd_template or None
+    profile_path = os.path.abspath(args.profile) if args.profile else None
 
     t0 = time.monotonic()
     try:
         shrunk, trials, final_reason = ddmin_shrink(
             initial_script,
             lambda cand: trial_fails(
-                args.bin, seed, cand, args.native_sim, cmd_template, mode, match_reason
+                args.bin,
+                seed,
+                cand,
+                args.native_sim,
+                cmd_template,
+                mode,
+                match_reason,
+                match_bucket=match_bucket,
+                profile_path=profile_path,
             ),
             max_trials=args.max_trials,
         )
@@ -307,6 +350,10 @@ def main() -> int:
         }
         if crash_meta:
             reg_doc["crash_kind"] = str(crash_meta.get("match_token", ""))
+        if match_bucket:
+            reg_doc["bucket_id"] = match_bucket
+        if profile_path:
+            reg_doc["profile"] = profile_path
         os.makedirs(os.path.dirname(os.path.abspath(args.out_script)), exist_ok=True)
         with open(args.out_script, "w", encoding="utf-8") as fp:
             json.dump(reg_doc, fp, indent=2)
@@ -323,6 +370,7 @@ def main() -> int:
             mode,
             report_path=args.out_report or None,
             trace_path=args.out_trace or None,
+            profile_path=profile_path,
         )
         out_proc = subprocess.run(cmd, capture_output=True, text=True, env=sanitizer_env())
         if args.out_report:

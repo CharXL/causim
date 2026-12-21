@@ -40,7 +40,7 @@ Causim **不会**重写一套假 RTOS 头文件，而是通过极薄的外部时
   4. `causim_poison` 与 `causim_canary_guard_t` — 脏内存投毒泄漏检测与前后越界金丝雀保护带
   5. `causim_liveness_oracle_t` — 按服务/通道隔离的活性看门狗与队头阻塞（HOL）饥饿检测
 - **ASan / UBSan 与崩溃安全自动缩减** — 增量 Action 脚本 Checkpoint 机制（正常扫测零开销）确保即便 Action 中途触发 `ASan`、`UBSan`、`SIGSEGV`、`SIGABRT` 或断言崩溃，磁盘仍保留完整 `action_script`，并自动通过 Delta-Debugging（`ddmin`）将上百步失败缩减为 2–5 步最小 `.script` 回归用例。
-- **统一零依赖 CLI（`causim`）** — 基于 `causim.json` 清单打通 `init` → `build` → `run` → `sweep` → `shrink` → `replay` → `viz` → `status` 全流程，并内置单文件离线交互式 HTML 因果时间线可视化器。
+- **统一零依赖 CLI（`causim`）** — 基于 `causim.json` 清单打通 `init` → `build` → `run` → `sweep` → `shrink` → `replay` → `viz` → `status` 全流程，支持免重编译 JSON 故障配置（`--profile`）、多 Bug 自动分桶去重（`--continue-on-fail`）以及单文件离线交互式 HTML 因果时间线可视化器。
 
 ## 架构概览
 
@@ -104,6 +104,12 @@ causim build
 
 # 并行扫测，发现失败后自动抓 Trace、缩减并归档为回归用例
 causim sweep --seeds 200 --trace-on-fail --auto-shrink --save-regression my_bug
+
+# 大规模多 Bug 扫测：自动分桶去重，并为每个唯一 Bug 桶分别缩减最小回归用例
+causim sweep --seeds 2000 --continue-on-fail --auto-shrink --save-regression nightly
+
+# 无需改代码重编译，通过 JSON Profile 动态调整动作权重、步数与故障门控
+causim sweep --profile profiles/irq_storm.json --seeds 500
 
 # 一键生成单文件离线交互式 HTML 因果时间线（.causim/timeline.html）
 causim viz
@@ -206,7 +212,7 @@ python3 tools/causim_viz.py --report report.json --trace fail.json --out timelin
 ## 文档与路线图
 
 - **[用户与 AI 测试编写指南（`docs/USER_GUIDE.md`）](docs/USER_GUIDE.md)** — `native_sim`、QEMU Co-Sim、5 个验证砖块、故障门控、缩减器与可视化的开箱即用模板。
-- **[架构设计与演进路线图（`docs/PLAN.md`）](docs/PLAN.md)** — 设计原则、已交付里程碑（`v0.3`–`v0.4c`、统一 CLI、ASan/UBSan 崩溃安全缩减、离线 `causim viz`）以及后续规划（`--causim-config` 与多失败分桶去重、覆盖率/状态引导 DST、PCT 并发扰动）。
+- **[架构设计与演进路线图（`docs/PLAN.md`）](docs/PLAN.md)** — 设计原则、已交付里程碑（`v0.3`–`v0.4c`、统一 CLI、ASan/UBSan 崩溃安全缩减、离线 `causim viz`、`--profile` 免重编译配置、多 Bug 分桶去重）以及后续规划（覆盖率/状态引导 DST、PCT 并发扰动）。
 
 ## 许可证
 

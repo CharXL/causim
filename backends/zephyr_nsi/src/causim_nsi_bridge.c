@@ -36,6 +36,7 @@ static uint64_t                 g_cli_seed = (uint64_t)CONFIG_CAUSIM_NSI_DEFAULT
 static const char              *g_cli_trace_path = NULL;
 static const char              *g_cli_report_path = NULL;
 static const char              *g_cli_script = NULL;
+static const char              *g_cli_config_path = NULL;
 static bool                     g_irq_bound[CAUSIM_MAX_IRQ_VECTORS];
 static unsigned int             g_irq_map[CAUSIM_MAX_IRQ_VECTORS];
 
@@ -114,6 +115,15 @@ static void causim_nsi_register_cmdline(void) {
             .dest = (void *)&g_cli_script,
             .descript = "Comma-separated action IDs to replay deterministically (e.g. 0,0,2,1)",
         },
+        {
+            .is_mandatory = false,
+            .is_switch = false,
+            .option = "causim-config",
+            .name = "path",
+            .type = 's',
+            .dest = (void *)&g_cli_config_path,
+            .descript = "JSON profile overriding scenario steps, action weights, and fault gates",
+        },
         ARG_TABLE_ENDMARKER,
     };
     nsi_add_command_line_opts(causim_args);
@@ -149,6 +159,10 @@ const char *causim_nsi_cli_script(void) {
     return g_cli_script;
 }
 
+const char *causim_nsi_cli_config_path(void) {
+    return g_cli_config_path;
+}
+
 void causim_nsi_set_scenario(const causim_scenario_t *sc) {
     g_scenario = sc;
 }
@@ -158,6 +172,16 @@ causim_status_t causim_nsi_run_scenario(causim_scenario_t *sc, uint64_t num_step
         return CAUSIM_ERR_INVALID_ARG;
     }
     causim_nsi_set_scenario(sc);
+    if (g_cli_config_path && g_cli_config_path[0]) {
+        causim_status_t cfg_st = causim_scenario_apply_config_file(sc, g_cli_config_path);
+        if (cfg_st != CAUSIM_OK) {
+            if (sc->sim) {
+                causim_sim_fail(sc->sim, cfg_st,
+                                "failed to apply --causim-config='%s'", g_cli_config_path);
+            }
+            return cfg_st;
+        }
+    }
     if (g_cli_report_path && g_cli_report_path[0]) {
         causim_scenario_set_checkpoint_report(sc, g_cli_report_path);
     }

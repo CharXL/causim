@@ -31,6 +31,9 @@ const char *causim_nsi_cli_report_path(void);
 /** Return the optional comma-separated action script passed via CLI (--causim-script). */
 const char *causim_nsi_cli_script(void);
 
+/** Return the optional JSON profile config path passed via CLI (--causim-config). */
+const char *causim_nsi_cli_config_path(void);
+
 /**
  * Optionally attach a causim_scenario_t so causim_nsi_finish() includes its
  * action history and fault-gate statistics in --causim-report JSON output.

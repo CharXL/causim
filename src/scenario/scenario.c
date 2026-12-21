@@ -305,7 +305,10 @@ causim_status_t causim_scenario_run(causim_scenario_t *sc, uint64_t num_steps) {
     if (!sc || !sc->sim) {
         return CAUSIM_ERR_INVALID_ARG;
     }
-    for (uint64_t i = 0ULL; i < num_steps; ++i) {
+    uint64_t effective_steps = (sc->config_steps_override > 0ULL)
+                                   ? sc->config_steps_override
+                                   : num_steps;
+    for (uint64_t i = 0ULL; i < effective_steps; ++i) {
         if (causim_sim_is_failed(sc->sim)) {
             return causim_sim_result(sc->sim).status;
         }
@@ -769,4 +772,646 @@ int causim_report_export_json(const causim_sim_t *sim,
         return CAUSIM_ERR_IO;
     }
     return CAUSIM_OK;
+}
+
+/* ============================================================================
+ * Declarative JSON Scenario & Fault Profile Loader (pure ISO C11, 0 deps)
+ * ============================================================================ */
+
+typedef struct json_cursor {
+    const char *p;
+} json_cursor_t;
+
+static void json_skip_ws(json_cursor_t *c) {
+    while (*c->p == ' ' || *c->p == '\t' || *c->p == '\n' || *c->p == '\r') {
+        c->p++;
+    }
+}
+
+static bool json_parse_string(json_cursor_t *c, char *out, size_t out_sz) {
+    json_skip_ws(c);
+    if (*c->p != '"') {
+        return false;
+    }
+    c->p++;
+    size_t len = 0U;
+    while (*c->p != '\0' && *c->p != '"') {
+        char ch = *c->p++;
+        if ((unsigned char)ch < 0x20U) {
+            return false;
+        }
+        if (ch == '\\') {
+            char esc = *c->p++;
+            if (esc == '\0') {
+                return false;
+            }
+            switch (esc) {
+                case '"':  ch = '"';  break;
+                case '\\': ch = '\\'; break;
+                case '/':  ch = '/';  break;
+                case 'b':  ch = '\b'; break;
+                case 'f':  ch = '\f'; break;
+                case 'n':  ch = '\n'; break;
+                case 'r':  ch = '\r'; break;
+                case 't':  ch = '\t'; break;
+                case 'u':
+                    for (int k = 0; k < 4; ++k) {
+                        if (!isxdigit((unsigned char)c->p[k])) {
+                            return false;
+                        }
+                    }
+                    c->p += 4;
+                    ch = '?';
+                    break;
+                default:
+                    return false;
+            }
+        }
+        if (out && out_sz > 0U && len + 1U < out_sz) {
+            out[len++] = ch;
+        }
+    }
+    if (*c->p != '"') {
+        return false;
+    }
+    c->p++;
+    if (out && out_sz > 0U) {
+        out[len] = '\0';
+    }
+    return true;
+}
+
+static bool json_parse_u64(json_cursor_t *c, uint64_t *out) {
+    json_skip_ws(c);
+    if (*c->p == '"') {
+        char buf[64];
+        if (!json_parse_string(c, buf, sizeof(buf)) || buf[0] == '\0') {
+            return false;
+        }
+        char *endp = NULL;
+        unsigned long long v = strtoull(buf, &endp, 0);
+        if (!endp || *endp != '\0') {
+            return false;
+        }
+        *out = (uint64_t)v;
+        return true;
+    }
+    if (!isdigit((unsigned char)*c->p)) {
+        return false;
+    }
+    uint64_t v = 0ULL;
+    while (isdigit((unsigned char)*c->p)) {
+        uint64_t d = (uint64_t)(*c->p - '0');
+        if (v > (UINT64_MAX - d) / 10ULL) {
+            return false;
+        }
+        v = v * 10ULL + d;
+        c->p++;
+    }
+    *out = v;
+    return true;
+}
+
+static bool json_parse_bool(json_cursor_t *c, bool *out) {
+    json_skip_ws(c);
+    if (strncmp(c->p, "true", 4U) == 0 &&
+        !isalnum((unsigned char)c->p[4]) && c->p[4] != '_') {
+        c->p += 4;
+        *out = true;
+        return true;
+    }
+    if (strncmp(c->p, "false", 5U) == 0 &&
+        !isalnum((unsigned char)c->p[5]) && c->p[5] != '_') {
+        c->p += 5;
+        *out = false;
+        return true;
+    }
+    return false;
+}
+
+static bool json_skip_value(json_cursor_t *c, int depth) {
+    if (depth > 32) {
+        return false;
+    }
+    json_skip_ws(c);
+    char ch = *c->p;
+    if (ch == '"') {
+        return json_parse_string(c, NULL, 0U);
+    }
+    if (ch == '{') {
+        c->p++;
+        json_skip_ws(c);
+        if (*c->p == '}') {
+            c->p++;
+            return true;
+        }
+        for (;;) {
+            if (!json_parse_string(c, NULL, 0U)) {
+                return false;
+            }
+            json_skip_ws(c);
+            if (*c->p != ':') {
+                return false;
+            }
+            c->p++;
+            if (!json_skip_value(c, depth + 1)) {
+                return false;
+            }
+            json_skip_ws(c);
+            if (*c->p == ',') {
+                c->p++;
+                continue;
+            }
+            if (*c->p == '}') {
+                c->p++;
+                return true;
+            }
+            return false;
+        }
+    }
+    if (ch == '[') {
+        c->p++;
+        json_skip_ws(c);
+        if (*c->p == ']') {
+            c->p++;
+            return true;
+        }
+        for (;;) {
+            if (!json_skip_value(c, depth + 1)) {
+                return false;
+            }
+            json_skip_ws(c);
+            if (*c->p == ',') {
+                c->p++;
+                continue;
+            }
+            if (*c->p == ']') {
+                c->p++;
+                return true;
+            }
+            return false;
+        }
+    }
+    if (ch == '-' || isdigit((unsigned char)ch)) {
+        if (*c->p == '-') {
+            c->p++;
+        }
+        if (!isdigit((unsigned char)*c->p)) {
+            return false;
+        }
+        while (isdigit((unsigned char)*c->p)) {
+            c->p++;
+        }
+        if (*c->p == '.') {
+            c->p++;
+            if (!isdigit((unsigned char)*c->p)) {
+                return false;
+            }
+            while (isdigit((unsigned char)*c->p)) {
+                c->p++;
+            }
+        }
+        if (*c->p == 'e' || *c->p == 'E') {
+            c->p++;
+            if (*c->p == '+' || *c->p == '-') {
+                c->p++;
+            }
+            if (!isdigit((unsigned char)*c->p)) {
+                return false;
+            }
+            while (isdigit((unsigned char)*c->p)) {
+                c->p++;
+            }
+        }
+        return true;
+    }
+    if (strncmp(c->p, "true", 4U) == 0) {
+        c->p += 4;
+        return true;
+    }
+    if (strncmp(c->p, "false", 5U) == 0) {
+        c->p += 5;
+        return true;
+    }
+    if (strncmp(c->p, "null", 4U) == 0) {
+        c->p += 4;
+        return true;
+    }
+    return false;
+}
+
+static bool ascii_ieq(const char *a, const char *b) {
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) {
+            return false;
+        }
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static bool parse_fault_mode_str(const char *s, causim_fault_mode_t *out) {
+    if (ascii_ieq(s, "OFF")) {
+        *out = CAUSIM_FAULT_OFF;
+        return true;
+    }
+    if (ascii_ieq(s, "PROB_PPM") || ascii_ieq(s, "PROB")) {
+        *out = CAUSIM_FAULT_PROB_PPM;
+        return true;
+    }
+    if (ascii_ieq(s, "ONESHOT_AT") || ascii_ieq(s, "ONESHOT")) {
+        *out = CAUSIM_FAULT_ONESHOT_AT;
+        return true;
+    }
+    if (ascii_ieq(s, "EVERY_N") || ascii_ieq(s, "PERIODIC")) {
+        *out = CAUSIM_FAULT_EVERY_N;
+        return true;
+    }
+    if (ascii_ieq(s, "MASK64")) {
+        *out = CAUSIM_FAULT_MASK64;
+        return true;
+    }
+    return false;
+}
+
+static causim_scenario_action_t *find_action_by_name(causim_scenario_t *sc, const char *name) {
+    for (size_t i = 0U; i < sc->action_count; ++i) {
+        if (strcmp(sc->actions[i].name, name) == 0) {
+            return &sc->actions[i];
+        }
+    }
+    return NULL;
+}
+
+static causim_fault_gate_t *find_gate_by_name(causim_scenario_t *sc, const char *name) {
+    for (size_t i = 0U; i < sc->gate_count; ++i) {
+        if (sc->gates[i] && strcmp(sc->gates[i]->name, name) == 0) {
+            return sc->gates[i];
+        }
+    }
+    return NULL;
+}
+
+static bool parse_actions_object(json_cursor_t *c, causim_scenario_t *sc) {
+    json_skip_ws(c);
+    if (*c->p != '{') {
+        return false;
+    }
+    c->p++;
+    json_skip_ws(c);
+    if (*c->p == '}') {
+        c->p++;
+        return true;
+    }
+    for (;;) {
+        char aname[64];
+        if (!json_parse_string(c, aname, sizeof(aname))) {
+            return false;
+        }
+        json_skip_ws(c);
+        if (*c->p != ':') {
+            return false;
+        }
+        c->p++;
+        json_skip_ws(c);
+
+        causim_scenario_action_t *act = find_action_by_name(sc, aname);
+        if (isdigit((unsigned char)*c->p)) {
+            uint64_t w = 0ULL;
+            if (!json_parse_u64(c, &w) || w > UINT32_MAX) {
+                return false;
+            }
+            if (act) {
+                act->weight = (uint32_t)w;
+            }
+        } else if (*c->p == '{') {
+            c->p++;
+            json_skip_ws(c);
+            if (*c->p != '}') {
+                for (;;) {
+                    char key[48];
+                    if (!json_parse_string(c, key, sizeof(key))) {
+                        return false;
+                    }
+                    json_skip_ws(c);
+                    if (*c->p != ':') {
+                        return false;
+                    }
+                    c->p++;
+                    if (strcmp(key, "weight") == 0) {
+                        uint64_t w = 0ULL;
+                        if (!json_parse_u64(c, &w) || w > UINT32_MAX) {
+                            return false;
+                        }
+                        if (act) {
+                            act->weight = (uint32_t)w;
+                        }
+                    } else if (strcmp(key, "cooldown_steps") == 0) {
+                        uint64_t cd = 0ULL;
+                        if (!json_parse_u64(c, &cd) || cd > UINT32_MAX) {
+                            return false;
+                        }
+                        if (act) {
+                            act->cooldown_steps = (uint32_t)cd;
+                        }
+                    } else if (strcmp(key, "is_fault") == 0) {
+                        bool f = false;
+                        if (!json_parse_bool(c, &f)) {
+                            return false;
+                        }
+                        if (act) {
+                            act->is_fault = f;
+                        }
+                    } else {
+                        if (!json_skip_value(c, 1)) {
+                            return false;
+                        }
+                    }
+                    json_skip_ws(c);
+                    if (*c->p == ',') {
+                        c->p++;
+                        continue;
+                    }
+                    if (*c->p == '}') {
+                        break;
+                    }
+                    return false;
+                }
+            }
+            c->p++;
+        } else {
+            return false;
+        }
+
+        json_skip_ws(c);
+        if (*c->p == ',') {
+            c->p++;
+            continue;
+        }
+        if (*c->p == '}') {
+            c->p++;
+            return true;
+        }
+        return false;
+    }
+}
+
+static bool parse_gates_object(json_cursor_t *c, causim_scenario_t *sc) {
+    json_skip_ws(c);
+    if (*c->p != '{') {
+        return false;
+    }
+    c->p++;
+    json_skip_ws(c);
+    if (*c->p == '}') {
+        c->p++;
+        return true;
+    }
+    for (;;) {
+        char gname[64];
+        if (!json_parse_string(c, gname, sizeof(gname))) {
+            return false;
+        }
+        json_skip_ws(c);
+        if (*c->p != ':') {
+            return false;
+        }
+        c->p++;
+        json_skip_ws(c);
+        if (*c->p != '{') {
+            return false;
+        }
+        c->p++;
+        json_skip_ws(c);
+
+        causim_fault_gate_t *gate = find_gate_by_name(sc, gname);
+        if (gate) {
+            causim_fault_gate_reset(gate);
+        }
+
+        if (*c->p != '}') {
+            for (;;) {
+                char key[48];
+                if (!json_parse_string(c, key, sizeof(key))) {
+                    return false;
+                }
+                json_skip_ws(c);
+                if (*c->p != ':') {
+                    return false;
+                }
+                c->p++;
+
+                if (strcmp(key, "mode") == 0) {
+                    char mstr[32];
+                    causim_fault_mode_t m = CAUSIM_FAULT_OFF;
+                    if (!json_parse_string(c, mstr, sizeof(mstr)) ||
+                        !parse_fault_mode_str(mstr, &m)) {
+                        return false;
+                    }
+                    if (gate) {
+                        gate->mode = m;
+                    }
+                } else if (strcmp(key, "prob_ppm") == 0) {
+                    uint64_t v = 0ULL;
+                    if (!json_parse_u64(c, &v)) {
+                        return false;
+                    }
+                    if (gate) {
+                        gate->prob_ppm = (v > 1000000ULL) ? 1000000U : (uint32_t)v;
+                    }
+                } else if (strcmp(key, "target_call") == 0) {
+                    uint64_t v = 0ULL;
+                    if (!json_parse_u64(c, &v)) {
+                        return false;
+                    }
+                    if (gate) {
+                        gate->target_call = v;
+                        if (gate->burst_len == 0ULL) {
+                            gate->burst_len = 1ULL;
+                        }
+                    }
+                } else if (strcmp(key, "burst_len") == 0) {
+                    uint64_t v = 0ULL;
+                    if (!json_parse_u64(c, &v)) {
+                        return false;
+                    }
+                    if (gate) {
+                        gate->burst_len = (v == 0ULL) ? 1ULL : v;
+                    }
+                } else if (strcmp(key, "period_n") == 0) {
+                    uint64_t v = 0ULL;
+                    if (!json_parse_u64(c, &v)) {
+                        return false;
+                    }
+                    if (gate) {
+                        gate->period_n = v;
+                    }
+                } else if (strcmp(key, "mask64") == 0) {
+                    uint64_t v = 0ULL;
+                    if (!json_parse_u64(c, &v)) {
+                        return false;
+                    }
+                    if (gate) {
+                        gate->mask64 = v;
+                    }
+                } else if (strcmp(key, "max_hits") == 0) {
+                    uint64_t v = 0ULL;
+                    if (!json_parse_u64(c, &v)) {
+                        return false;
+                    }
+                    if (gate) {
+                        gate->max_hits = v;
+                    }
+                } else if (strcmp(key, "cooldown_calls") == 0) {
+                    uint64_t v = 0ULL;
+                    if (!json_parse_u64(c, &v)) {
+                        return false;
+                    }
+                    if (gate) {
+                        gate->cooldown_calls = v;
+                    }
+                } else {
+                    if (!json_skip_value(c, 1)) {
+                        return false;
+                    }
+                }
+
+                json_skip_ws(c);
+                if (*c->p == ',') {
+                    c->p++;
+                    continue;
+                }
+                if (*c->p == '}') {
+                    break;
+                }
+                return false;
+            }
+        }
+        c->p++;
+
+        json_skip_ws(c);
+        if (*c->p == ',') {
+            c->p++;
+            continue;
+        }
+        if (*c->p == '}') {
+            c->p++;
+            return true;
+        }
+        return false;
+    }
+}
+
+causim_status_t causim_scenario_apply_config_json(causim_scenario_t *sc,
+                                                  const char *json_str) {
+    if (!sc || !json_str) {
+        return CAUSIM_ERR_INVALID_ARG;
+    }
+    json_cursor_t cur;
+    cur.p = json_str;
+    json_skip_ws(&cur);
+    if (*cur.p != '{') {
+        return CAUSIM_ERR_INVALID_ARG;
+    }
+    cur.p++;
+    json_skip_ws(&cur);
+    if (*cur.p != '}') {
+        for (;;) {
+            char key[64];
+            if (!json_parse_string(&cur, key, sizeof(key))) {
+                return CAUSIM_ERR_INVALID_ARG;
+            }
+            json_skip_ws(&cur);
+            if (*cur.p != ':') {
+                return CAUSIM_ERR_INVALID_ARG;
+            }
+            cur.p++;
+
+            if (strcmp(key, "steps") == 0) {
+                uint64_t st = 0ULL;
+                if (!json_parse_u64(&cur, &st)) {
+                    return CAUSIM_ERR_INVALID_ARG;
+                }
+                sc->config_steps_override = st;
+            } else if (strcmp(key, "actions") == 0) {
+                if (!parse_actions_object(&cur, sc)) {
+                    return CAUSIM_ERR_INVALID_ARG;
+                }
+            } else if (strcmp(key, "fault_gates") == 0) {
+                if (!parse_gates_object(&cur, sc)) {
+                    return CAUSIM_ERR_INVALID_ARG;
+                }
+            } else {
+                if (!json_skip_value(&cur, 1)) {
+                    return CAUSIM_ERR_INVALID_ARG;
+                }
+            }
+
+            json_skip_ws(&cur);
+            if (*cur.p == ',') {
+                cur.p++;
+                continue;
+            }
+            if (*cur.p == '}') {
+                break;
+            }
+            return CAUSIM_ERR_INVALID_ARG;
+        }
+    }
+    cur.p++;
+    json_skip_ws(&cur);
+    if (*cur.p != '\0') {
+        return CAUSIM_ERR_INVALID_ARG;
+    }
+    return CAUSIM_OK;
+}
+
+causim_status_t causim_scenario_apply_config_file(causim_scenario_t *sc,
+                                                  const char *json_path) {
+    if (!sc || !json_path || !json_path[0]) {
+        return CAUSIM_ERR_INVALID_ARG;
+    }
+    FILE *fp = fopen(json_path, "rb");
+    if (!fp) {
+        return CAUSIM_ERR_IO;
+    }
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return CAUSIM_ERR_IO;
+    }
+    long fsz = ftell(fp);
+    if (fsz < 0 || fsz > (1024L * 1024L)) {
+        fclose(fp);
+        return CAUSIM_ERR_INVALID_ARG;
+    }
+    if (fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return CAUSIM_ERR_IO;
+    }
+    size_t len = (size_t)fsz;
+    char *buf = (char *)malloc(len + 1U);
+    if (!buf) {
+        fclose(fp);
+        return CAUSIM_ERR_NO_MEM;
+    }
+    size_t rd = (len > 0U) ? fread(buf, 1U, len, fp) : 0U;
+    fclose(fp);
+    if (rd != len) {
+        free(buf);
+        return CAUSIM_ERR_IO;
+    }
+    buf[len] = '\0';
+
+    causim_status_t st = causim_scenario_apply_config_json(sc, buf);
+    free(buf);
+    return st;
+}
+
+uint64_t causim_scenario_effective_steps(const causim_scenario_t *sc,
+                                         uint64_t default_steps) {
+    if (!sc || sc->config_steps_override == 0ULL) {
+        return default_steps;
+    }
+    return sc->config_steps_override;
 }
