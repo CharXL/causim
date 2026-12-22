@@ -17,4 +17,12 @@ config CAUSIM_NSI_ENABLE_TRACE
 	bool "Enable Perfetto trace recording by default"
 	default y
 
+config CAUSIM_NSI_COVERAGE
+	bool "Enable compiler edge coverage instrumentation on app target for guided DST"
+	default n
+	help
+	  Adds -fsanitize-coverage=trace-pc (GCC) or trace-pc-guard (Clang) to
+	  the Zephyr app target while keeping libcausim's coverage runtime
+	  uninstrumented.
+
 endif # CAUSIM_NSI

@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "causim/coverage.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -91,6 +92,7 @@ static void switch_to_fiber(causim_sim_t *sim, causim_fiber_t *f) {
 #endif /* CAUSIM_NO_FIBERS */
 
 causim_sim_t *causim_sim_create(uint64_t seed, const causim_config_t *cfg) {
+    causim_cov_reset();
     causim_sim_t *sim = (causim_sim_t *)calloc(1, sizeof(*sim));
     if (!sim) {
         return NULL;

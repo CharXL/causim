@@ -885,6 +885,233 @@ int main(int argc, char **argv) {
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertTrue((proj / ".causim" / "timeline.html").is_file())
 
+    def test_guided_dst_cracks_deep_6step_fsm_via_edge_coverage_and_state_hash(self) -> None:
+        """Verify `causim fuzz` cracks a 6-step lock (P~1/17000 blind) via BOTH compiler edges & state hashes."""
+        deep_fsm_c = r"""
+#include "causim/causim.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    int stage;
+    bool use_state_hash;
+} lock_ctx_t;
+
+/* Explicit separate branches per stage so compiler edge coverage sees each unlocked stage. */
+static void step_lock_edge(causim_sim_t *sim, lock_ctx_t *c, int key) {
+    if (c->stage == 0 && key == 1) {
+        c->stage = 1;
+    } else if (c->stage == 1 && key == 2) {
+        c->stage = 2;
+    } else if (c->stage == 2 && key == 3) {
+        c->stage = 3;
+    } else if (c->stage == 3 && key == 4) {
+        c->stage = 4;
+    } else if (c->stage == 4 && key == 5) {
+        c->stage = 5;
+    } else if (c->stage == 5 && key == 6) {
+        c->stage = 6;
+        causim_sim_fail(sim, CAUSIM_ERR_INVARIANT, "DEEP_FSM_LOCK_CRACKED stage=6");
+    } else {
+        c->stage = 0;
+    }
+}
+
+/* Pure data-driven FSM (no per-stage branches) guided purely by causim_cov_record_state(). */
+static void step_lock_state(causim_sim_t *sim, lock_ctx_t *c, int key) {
+    static const int expected[6] = {1, 2, 3, 4, 5, 6};
+    c->stage = (c->stage < 6 && key == expected[c->stage]) ? (c->stage + 1) : 0;
+    causim_cov_record_state_tag("lock_stage", (uint64_t)c->stage);
+    if (c->stage == 6) {
+        causim_sim_fail(sim, CAUSIM_ERR_INVARIANT, "DEEP_STATE_LOCK_CRACKED stage=6");
+    }
+}
+
+static void run_key(causim_sim_t *sim, uint64_t step, void *arg, int key) {
+    (void)step;
+    lock_ctx_t *c = (lock_ctx_t *)arg;
+    if (c->use_state_hash) {
+        step_lock_state(sim, c, key);
+    } else {
+        step_lock_edge(sim, c, key);
+    }
+}
+
+#define DEF_KEY_ACT(N) \
+    static void act_k##N(causim_sim_t *sim, uint64_t step, void *arg) { run_key(sim, step, arg, N); }
+DEF_KEY_ACT(0) DEF_KEY_ACT(1) DEF_KEY_ACT(2) DEF_KEY_ACT(3)
+DEF_KEY_ACT(4) DEF_KEY_ACT(5) DEF_KEY_ACT(6) DEF_KEY_ACT(7)
+
+static void on_step(causim_sim_t *sim, uint64_t step, void *arg) {
+    (void)arg;
+    (void)causim_sim_step_to_ns(sim, (step + 1ULL) * 1000ULL);
+}
+
+int main(int argc, char **argv) {
+    uint64_t seed = 1ULL, fuzz = 1ULL;
+    const char *mode = "edge_lock";
+    const char *script_csv = NULL, *report_path = NULL, *trace_path = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) seed = strtoull(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--fuzz") == 0 && i + 1 < argc) fuzz = strtoull(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) mode = argv[++i];
+        else if (strcmp(argv[i], "--script") == 0 && i + 1 < argc) script_csv = argv[++i];
+        else if (strcmp(argv[i], "--report") == 0 && i + 1 < argc) report_path = argv[++i];
+        else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) trace_path = argv[++i];
+    }
+
+    bool use_state = (strcmp(mode, "state_lock") == 0);
+    for (uint64_t k = 0; k < fuzz; k++) {
+        uint64_t s = seed + k;
+        causim_config_t cfg = causim_config_default();
+        cfg.enable_trace = (trace_path && trace_path[0]);
+        causim_sim_t *sim = causim_sim_create(s, &cfg);
+        lock_ctx_t ctx = { 0, use_state };
+        causim_scenario_t sc;
+        causim_scenario_init(&sc, sim, "deep_fsm_lock");
+        causim_scenario_set_step_hook(&sc, on_step, &ctx);
+        if (report_path && report_path[0]) {
+            causim_scenario_set_checkpoint_report(&sc, report_path);
+        }
+        const causim_scenario_action_cfg_t acts[] = {
+            { .name = "k0", .weight = 10U, .run = act_k0, .ctx = &ctx },
+            { .name = "k1", .weight = 10U, .run = act_k1, .ctx = &ctx },
+            { .name = "k2", .weight = 10U, .run = act_k2, .ctx = &ctx },
+            { .name = "k3", .weight = 10U, .run = act_k3, .ctx = &ctx },
+            { .name = "k4", .weight = 10U, .run = act_k4, .ctx = &ctx },
+            { .name = "k5", .weight = 10U, .run = act_k5, .ctx = &ctx },
+            { .name = "k6", .weight = 10U, .run = act_k6, .ctx = &ctx },
+            { .name = "k7", .weight = 10U, .run = act_k7, .ctx = &ctx },
+        };
+        for (size_t i = 0; i < 8; i++) causim_scenario_add_action(&sc, &acts[i]);
+
+        if (script_csv && script_csv[0]) {
+            uint32_t ids[256];
+            size_t n = 0;
+            causim_script_parse_csv(script_csv, ids, 256U, &n);
+            (void)causim_scenario_run_script(&sc, ids, n);
+        } else {
+            (void)causim_scenario_run(&sc, 20ULL);
+        }
+        if (report_path && report_path[0]) (void)causim_report_export_json(sim, &sc, report_path);
+        if (trace_path && trace_path[0]) (void)causim_trace_export_perfetto(causim_sim_trace(sim), trace_path);
+        causim_run_result_t r = causim_sim_result(sim);
+        causim_sim_destroy(sim);
+        if (r.status != CAUSIM_OK) {
+            fprintf(stderr, "[FAIL] seed=%llu reason=%s\n", (unsigned long long)s, r.reason);
+            return 1;
+        }
+    }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="causim_guided_") as tmp:
+            proj = Path(tmp) / "lock_fw"
+            r = run_cli(["init", str(proj), "--backend", "standalone"])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            (proj / "src" / "main.c").write_text(deep_fsm_c, encoding="utf-8")
+
+            # A) Compiler edge-coverage guided DST (`causim build --coverage`)
+            r = run_cli(["build", "--coverage"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            # Blind random 100 seeds cannot crack a 6-step 1-in-262144 sequence
+            r = run_cli(["sweep", "--mode", "edge_lock", "--seeds", "100", "--jobs", "4"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            # Guided DST cracks it quickly via compiler edge coverage and auto-shrinks to exact [1,2,3,4,5,6]
+            r = run_cli(
+                [
+                    "fuzz",
+                    "--mode", "edge_lock",
+                    "--runs", "600",
+                    "--init-seeds", "8",
+                    "--fuzzer-seed", "42",
+                    "--jobs", "4",
+                    "--auto-shrink",
+                    "--save-regression", "edge_lock",
+                ],
+                cwd=proj,
+            )
+            self.assertNotEqual(r.returncode, 0, f"Guided edge fuzz should crack lock:\n{r.stdout}\n{r.stderr}")
+            stats = json.loads((proj / ".causim" / "guided" / "stats.json").read_text(encoding="utf-8"))
+            self.assertTrue(stats["compiler_coverage"])
+            self.assertGreater(stats["edges_discovered"], 5)
+            self.assertEqual(stats["unique_bugs"], 1)
+
+            edge_reg = json.loads((proj / "regressions" / "edge_lock.script").read_text(encoding="utf-8"))
+            self.assertEqual(edge_reg["script"], [1, 2, 3, 4, 5, 6])
+
+            # B) Pure state-hash guided DST (rebuild WITHOUT --coverage)
+            r = run_cli(["build", "--clean"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            r = run_cli(
+                [
+                    "fuzz",
+                    "--mode", "state_lock",
+                    "--runs", "600",
+                    "--init-seeds", "8",
+                    "--fuzzer-seed", "42",
+                    "--jobs", "4",
+                    "--auto-shrink",
+                    "--save-regression", "state_lock",
+                ],
+                cwd=proj,
+            )
+            self.assertNotEqual(r.returncode, 0, f"Guided state fuzz should crack lock:\n{r.stdout}\n{r.stderr}")
+            stats2 = json.loads((proj / ".causim" / "guided" / "stats.json").read_text(encoding="utf-8"))
+            self.assertFalse(stats2["compiler_coverage"])
+            self.assertGreaterEqual(stats2["states_discovered"], 6)
+
+            state_reg = json.loads((proj / "regressions" / "state_lock.script").read_text(encoding="utf-8"))
+            self.assertEqual(state_reg["script"], [1, 2, 3, 4, 5, 6])
+
+            # C) Replay both regressions, verify `--corpus-in` warm-start & deterministic repeatability
+            r = run_cli(["replay", "--expect-fail"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("passed=2 failed=0", r.stdout)
+
+            # Determinism check: re-running with the exact same --fuzzer-seed reproduces identical stats
+            r = run_cli(
+                [
+                    "fuzz",
+                    "--mode", "state_lock",
+                    "--runs", "600",
+                    "--init-seeds", "8",
+                    "--fuzzer-seed", "42",
+                    "--jobs", "4",
+                ],
+                cwd=proj,
+            )
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            stats3 = json.loads((proj / ".causim" / "guided" / "stats.json").read_text(encoding="utf-8"))
+            self.assertEqual(stats3["runs"], stats2["runs"])
+            self.assertEqual(stats3["first_bug_run"], stats2["first_bug_run"])
+            self.assertEqual(stats3["states_discovered"], stats2["states_discovered"])
+
+            # Warm-start check with --corpus-in
+            saved_corpus = proj / ".causim" / "saved_corpus.json"
+            saved_corpus.write_text((proj / ".causim" / "guided" / "corpus.json").read_text(encoding="utf-8"), encoding="utf-8")
+            r = run_cli(
+                [
+                    "fuzz",
+                    "--mode", "state_lock",
+                    "--runs", "200",
+                    "--init-seeds", "2",
+                    "--fuzzer-seed", "99",
+                    "--corpus-in", str(saved_corpus),
+                    "--jobs", "4",
+                ],
+                cwd=proj,
+            )
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            r = run_cli(["status"], cwd=proj)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("last_fuzz", r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

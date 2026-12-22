@@ -8,6 +8,7 @@ and qemu/custom) using only the Python standard library:
   causim build   - Configure and compile the project declared in causim.json
   causim run     - Run one deterministic seed or replay a .script regression
   causim sweep   - Parallel multi-seed fuzzing with automatic failure capture
+  causim fuzz    - Coverage & state-space guided corpus exploration
   causim shrink  - Delta-Debugging minimization of the latest/given failure report
   causim replay  - Replay one or all archived .script regressions
   causim viz     - Generate an offline interactive HTML causal timeline
@@ -837,6 +838,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             f"-DCAUSIM_ROOT={causim_root}",
             f"-DCMAKE_BUILD_TYPE={args.build_type}",
             f"-DCAUSIM_ENABLE_SANITIZERS={'ON' if args.sanitizers else 'OFF'}",
+            f"-DCAUSIM_ENABLE_COVERAGE={'ON' if args.coverage else 'OFF'}",
         ]
     elif cfg["backend"] == "zephyr-nsi":
         zephyr_base = args.zephyr_base or bcfg.get("zephyr_base") or env.get("ZEPHYR_BASE", "")
@@ -873,6 +875,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         if args.sanitizers:
             configure_cmd.append("-DCONFIG_ASAN=y")
             configure_cmd.append("-DCONFIG_UBSAN=y")
+        if args.coverage:
+            configure_cmd.append("-DCONFIG_CAUSIM_NSI_COVERAGE=y")
     else:
         print(
             f"[causim build] Backend '{cfg['backend']}' has no default CMake build step.",
@@ -1176,6 +1180,160 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     return rc
 
 
+def cmd_fuzz(args: argparse.Namespace) -> int:
+    manifest, base_dir = load_manifest(args.config)
+    cfg = build_runtime_cfg(args, manifest, base_dir)
+    if not cfg["binary"] and not cfg["cmd_template"]:
+        print(
+            "[causim fuzz] Error: no binary configured. Pass --bin or configure causim.json.",
+            file=sys.stderr,
+        )
+        return 2
+
+    state_dir: Path = cfg["state_dir"]
+    state_dir.mkdir(parents=True, exist_ok=True)
+    guided_dir = state_dir / "guided"
+    guided_dir.mkdir(parents=True, exist_ok=True)
+    fail_report = state_dir / "last_failure.json"
+    fail_trace = state_dir / "last_trace.json"
+    triage_json = guided_dir / "triage.json"
+    for stale in (fail_report, fail_trace, triage_json):
+        if stale.exists():
+            stale.unlink()
+
+    jobs = args.jobs if args.jobs is not None else cfg["default_jobs"]
+    continue_on_fail = bool(args.continue_on_fail or (args.max_failures and args.max_failures > 0))
+
+    cmd = [
+        sys.executable,
+        str(TOOLS_DIR / "guided_runner.py"),
+        "--bin", cfg["binary"],
+        "--runs", str(args.runs),
+        "--init-seeds", str(args.init_seeds),
+        "--start-seed", str(args.start_seed),
+        "--fuzzer-seed", str(args.fuzzer_seed),
+        "--max-script-len", str(args.max_steps),
+        "--jobs", str(jobs),
+        "--out-dir", str(guided_dir),
+        "--report-on-fail", str(fail_report),
+    ]
+    if args.trace_on_fail:
+        cmd.extend(["--trace-on-fail", str(fail_trace)])
+    if cfg.get("profile"):
+        cmd.extend(["--profile", cfg["profile"]])
+    if cfg["native_sim"]:
+        cmd.append("--native-sim")
+    if cfg["mode"]:
+        cmd.extend(["--mode", cfg["mode"]])
+    if cfg["cmd_template"]:
+        cmd.extend(["--cmd-template", cfg["cmd_template"]])
+    if args.corpus_in:
+        cmd.extend(["--corpus-in", str(resolve_path(Path.cwd(), args.corpus_in))])
+    if continue_on_fail:
+        cmd.append("--continue-on-fail")
+        if args.max_failures and args.max_failures > 0:
+            cmd.extend(["--max-failures", str(args.max_failures)])
+
+    rc = subprocess.run(cmd, env=cfg["env"]).returncode
+
+    stats_path = guided_dir / "stats.json"
+    meta = {
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "name": cfg["name"],
+        "backend": cfg["backend"],
+        "binary": cfg["binary"],
+        "mode": cfg["mode"],
+        "profile": cfg.get("profile", ""),
+        "env_overrides": parse_env_pairs(args.env),
+        "seeds": args.runs,
+        "start_seed": args.start_seed,
+        "passed": rc == 0,
+        "failure_report": str(fail_report) if fail_report.exists() else "",
+        "failure_trace": str(fail_trace) if fail_trace.exists() else "",
+        "triage": str(triage_json) if triage_json.is_file() else "",
+        "guided_stats": str(stats_path) if stats_path.is_file() else "",
+    }
+    (state_dir / "last_run.json").write_text(
+        json.dumps(meta, indent=2) + "\n", encoding="utf-8"
+    )
+
+    if rc != 0 and (args.auto_shrink or args.save_regression is not None):
+        if continue_on_fail and triage_json.is_file():
+            triage_doc = json.loads(triage_json.read_text(encoding="utf-8"))
+            buckets = triage_doc.get("buckets") or []
+            reg_dir: Path = cfg["regressions_dir"]
+            if args.save_regression is not None:
+                reg_dir.mkdir(parents=True, exist_ok=True)
+            prefix = (args.save_regression or "guided").removesuffix(".script")
+            print(f"[causim fuzz] Auto-shrinking {len(buckets)} unique bug bucket(s)...")
+            for b in buckets:
+                b_idx = int(b.get("index", 1))
+                b_rep = Path(b.get("report") or "")
+                if not b_rep.is_file() or b_rep.stat().st_size == 0:
+                    continue
+                if args.save_regression is not None:
+                    b_out_script = reg_dir / f"{prefix}_b{b_idx:02d}.script"
+                else:
+                    b_out_script = guided_dir / f"bucket_{b_idx:02d}.script"
+                b_out_rep = guided_dir / f"bucket_{b_idx:02d}_shrunk.json"
+                b_out_tr = (guided_dir / f"bucket_{b_idx:02d}_shrunk_trace.json") if args.trace_on_fail else None
+                b_rc = _invoke_shrink(
+                    cfg,
+                    report_path=b_rep,
+                    match_reason=args.match_reason or "",
+                    match_bucket="" if args.match_reason else str(b.get("bucket_id") or ""),
+                    max_trials=args.max_trials,
+                    out_script=b_out_script,
+                    out_report=b_out_rep,
+                    out_trace=b_out_tr,
+                )
+                if b_rc == 0:
+                    b["shrunk_script"] = str(b_out_script)
+                    b["shrunk_report"] = str(b_out_rep) if b_out_rep.is_file() else ""
+                    if b_out_tr and b_out_tr.is_file():
+                        b["shrunk_trace"] = str(b_out_tr)
+                    if b_idx == 1:
+                        shutil.copyfile(b_out_script, state_dir / "last_min.script")
+                        if b_out_rep.is_file():
+                            shutil.copyfile(b_out_rep, state_dir / "last_shrunk.json")
+                        if b_out_tr and b_out_tr.is_file():
+                            shutil.copyfile(b_out_tr, state_dir / "last_shrunk_trace.json")
+            triage_json.write_text(json.dumps(triage_doc, indent=2) + "\n", encoding="utf-8")
+            return rc
+
+        if not fail_report.exists() or fail_report.stat().st_size == 0:
+            print(
+                "[causim fuzz] Target failed without emitting a JSON report; skipping auto-shrink.",
+                file=sys.stderr,
+            )
+            return rc
+
+        out_script = state_dir / "last_min.script"
+        out_report = state_dir / "last_shrunk.json"
+        if args.save_regression is not None:
+            reg_dir = cfg["regressions_dir"]
+            reg_dir.mkdir(parents=True, exist_ok=True)
+            reg_name = args.save_regression or "guided_bug"
+            if not reg_name.endswith(".script"):
+                reg_name += ".script"
+            out_script = reg_dir / reg_name
+
+        print("[causim fuzz] Auto-shrinking discovered failure...")
+        shrink_rc = _invoke_shrink(
+            cfg,
+            report_path=fail_report,
+            match_reason=args.match_reason or "",
+            max_trials=args.max_trials,
+            out_script=out_script,
+            out_report=out_report,
+            out_trace=(state_dir / "last_shrunk_trace.json") if args.trace_on_fail else None,
+        )
+        if shrink_rc == 0:
+            print(f"[causim fuzz] Replay minimal repro with: causim run --replay {out_script}")
+
+    return rc
+
+
 def cmd_shrink(args: argparse.Namespace) -> int:
     manifest, base_dir = load_manifest(args.config)
     cfg = build_runtime_cfg(args, manifest, base_dir)
@@ -1341,6 +1499,16 @@ def cmd_status(args: argparse.Namespace) -> int:
                 )
             except (OSError, json.JSONDecodeError):
                 pass
+        if meta.get("guided_stats") and Path(meta["guided_stats"]).is_file():
+            try:
+                gdoc = json.loads(Path(meta["guided_stats"]).read_text(encoding="utf-8"))
+                print(
+                    f"  last_fuzz    : runs={gdoc.get('runs', 0)} corpus={gdoc.get('corpus_size', 0)} "
+                    f"edges={gdoc.get('edges_discovered', 0)} states={gdoc.get('states_discovered', 0)} "
+                    f"bugs={gdoc.get('unique_bugs', 0)}"
+                )
+            except (OSError, json.JSONDecodeError):
+                pass
     else:
         print("  last_sweep   : (none)")
     return 0
@@ -1499,6 +1667,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--build-type", default="Release", help="CMake build type (standalone)")
     p_build.add_argument("--zephyr-base", default="", help="Override ZEPHYR_BASE (zephyr-nsi)")
     p_build.add_argument("--sanitizers", action="store_true", help="Enable ASan + UBSan")
+    p_build.add_argument(
+        "--coverage",
+        action="store_true",
+        help="Enable compiler edge-coverage instrumentation for `causim fuzz`",
+    )
     p_build.add_argument("--clean", action="store_true", help="Remove build directory before configuring")
     p_build.add_argument("-j", "--jobs", type=int, default=0, help="Parallel build jobs")
     p_build.set_defaults(func=cmd_build)
@@ -1566,6 +1739,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="Auto-shrink failure and save minimal .script into regressions/<NAME>.script",
     )
     p_sweep.set_defaults(func=cmd_sweep)
+
+    # fuzz (coverage & state-space guided exploration)
+    p_fuzz = sub.add_parser(
+        "fuzz",
+        help="Coverage & state-space guided corpus exploration for deep multi-step bugs",
+    )
+    add_common_target_args(p_fuzz)
+    p_fuzz.add_argument("--runs", type=int, default=400, help="Total guided runs budget (default: 400)")
+    p_fuzz.add_argument("--init-seeds", type=int, default=16, help="Initial random exploration seeds")
+    p_fuzz.add_argument("--start-seed", type=int, default=1, help="First initial seed (default: 1)")
+    p_fuzz.add_argument("--fuzzer-seed", type=int, default=1337, help="Deterministic PRNG seed for fuzzer")
+    p_fuzz.add_argument("--max-steps", type=int, default=64, help="Maximum mutated script length (default: 64)")
+    p_fuzz.add_argument("-j", "--jobs", type=int, default=None, help="Parallel worker processes")
+    p_fuzz.add_argument("--corpus-in", default="", help="Warm-start from an existing corpus.json")
+    p_fuzz.add_argument("--trace-on-fail", action="store_true", help="Capture Perfetto trace on failure")
+    p_fuzz.add_argument("--continue-on-fail", action="store_true", help="Collect and bucket multiple unique bugs")
+    p_fuzz.add_argument("--max-failures", type=int, default=0, help="Max failing runs in --continue-on-fail mode")
+    p_fuzz.add_argument("--auto-shrink", action="store_true", help="Automatically shrink discovered failure(s)")
+    p_fuzz.add_argument("--match-reason", default="", help="Pin auto-shrink to this reason substring")
+    p_fuzz.add_argument("--max-trials", type=int, default=0, help="Max shrink trials (0=unlimited)")
+    p_fuzz.add_argument(
+        "--save-regression",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="NAME",
+        help="Auto-shrink failure(s) and save minimal .script into regressions/<NAME>.script",
+    )
+    p_fuzz.set_defaults(func=cmd_fuzz)
 
     # shrink
     p_shrink = sub.add_parser("shrink", help="Minimize a failing report into a minimal .script")

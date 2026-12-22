@@ -344,6 +344,30 @@ causim_nsi_sync_event();
 
 ## 6. Running, Parallel Fuzzing, Reproducing & Debugging
 
+### Coverage & State-Space Guided DST (`causim fuzz` / `tools/guided_runner.py`)
+
+Blind random sweeps are great for shallow concurrency races, but struggle on deep multi-step firmware state machines (e.g., `BOOT -> AUTH -> SYNC -> FAILOVER -> CORRUPT`). Enable coverage & state-space feedback to explore frontiers automatically:
+
+1. **Compiler edge coverage** (GCC `-fsanitize-coverage=trace-pc` & Clang `-fsanitize-coverage=trace-pc-guard`, zero external runtime libraries):
+   ```bash
+   causim build --coverage
+   causim fuzz --runs 500 --auto-shrink --save-regression deep_bug
+   ```
+   For Zephyr `native_sim`, pass `CONFIG_CAUSIM_NSI_COVERAGE=y` (automatically enabled by `causim build --coverage`).
+2. **Semantic firmware state hashing** (works even without compiler instrumentation, ideal for data-driven FSMs):
+   ```c
+   uint64_t h = causim_cov_mix_u64((uint64_t)fsm_state, (uint64_t)inflight_cnt);
+   causim_cov_record_state_tag("fw_fsm", h);
+   ```
+3. **Standalone invocation & corpus warm-start**:
+   ```bash
+   python3 tools/guided_runner.py \
+     --bin ./build/my_harness --runs 1000 --jobs 8 --fuzzer-seed 1 \
+     --continue-on-fail --out-dir .causim/guided
+   # Reuse saved corpus in nightly CI runs:
+   causim fuzz --corpus-in .causim/guided/corpus.json --runs 1000
+   ```
+
 ### Parallel Fuzzing with `tools/seed_runner.py`
 
 ```bash

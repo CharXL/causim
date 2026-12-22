@@ -28,6 +28,7 @@ if(CONFIG_CAUSIM_NSI)
     ${CAUSIM_ROOT}/src/trace/trace.c
     ${CAUSIM_ROOT}/src/scenario/scenario.c
     ${CAUSIM_ROOT}/src/bricks/bricks.c
+    ${CAUSIM_ROOT}/src/coverage/coverage.c
     ${CMAKE_CURRENT_LIST_DIR}/src/causim_nsi_bridge.c
   )
 
@@ -35,4 +36,13 @@ if(CONFIG_CAUSIM_NSI)
   target_sources(native_simulator INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}/src/causim_nsi_hw_bottom.c
   )
+
+  if(CONFIG_CAUSIM_NSI_COVERAGE)
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+      set(CAUSIM_NSI_COV_FLAG "-fsanitize-coverage=trace-pc-guard")
+    else()
+      set(CAUSIM_NSI_COV_FLAG "-fsanitize-coverage=trace-pc")
+    endif()
+    target_compile_options(app PRIVATE $<$<COMPILE_LANGUAGE:C>:${CAUSIM_NSI_COV_FLAG}>)
+  endif()
 endif()

@@ -9,5 +9,6 @@
 #include "causim/trace.h"
 #include "causim/scenario.h"
 #include "causim/bricks.h"
+#include "causim/coverage.h"
 
 #endif /* CAUSIM_H */

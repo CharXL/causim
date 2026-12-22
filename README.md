@@ -40,7 +40,8 @@ Causim **does not** re-implement fake RTOS headers. Instead, it attaches cleanly
   4. `causim_poison` & `causim_canary_guard_t` — Stale memory poison leak & leading/trailing OOB canary checks
   5. `causim_liveness_oracle_t` — Per-service progress watchdog & head-of-line starvation detection
 - **ASan / UBSan & Crash-Safe Auto-Shrinking** — Incremental action-script checkpointing (zero overhead during normal sweeps) ensures even mid-action `ASan`, `UBSan`, `SIGSEGV`, `SIGABRT`, or assertion crashes retain the exact `action_script` and automatically Delta-Debug (`ddmin`) down to a minimal 2–5 step `.script` regression fixture.
-- **Unified Zero-Dependency CLI (`causim`)** — One workflow (`init` → `build` → `run` → `sweep` → `shrink` → `replay` → `viz` → `status`) backed by `causim.json` manifests, runtime JSON chaos profiles (`--profile`), multi-bug failure deduplication (`--continue-on-fail`), and an offline interactive HTML causal timeline visualizer.
+- **Coverage & State-Space Guided DST (`causim fuzz`)** — Deterministic corpus-guided exploration combining compiler edge coverage (`causim build --coverage`, GCC `trace-pc` & Clang `trace-pc-guard`) with explicit firmware FSM state hashing (`causim_cov_record_state()`) to crack deep multi-step state bugs that blind random sweeps cannot reach.
+- **Unified Zero-Dependency CLI (`causim`)** — One workflow (`init` → `build` → `run` → `sweep` / `fuzz` → `shrink` → `replay` → `viz` → `status`) backed by `causim.json` manifests, runtime JSON chaos profiles (`--profile`), multi-bug failure deduplication (`--continue-on-fail`), and an offline interactive HTML causal timeline visualizer.
 
 ## Architecture
 
@@ -68,8 +69,8 @@ Causim **does not** re-implement fake RTOS headers. Instead, it attaches cleanly
                                     |
           +-------------------------v-------------------------+
           |  Unified CLI & Tools (Python 3 stdlib only)       |
-          |  causim_cli | causim_viz | seed_runner            |
-          |  shrink_runner | sanitizer_parse | qemu_qmp       |
+          |  causim_cli | guided_runner | causim_viz          |
+          |  seed_runner | shrink_runner | sanitizer_parse    |
           +---------------------------------------------------+
 ```
 
@@ -80,7 +81,7 @@ Causim **does not** re-implement fake RTOS headers. Instead, it attaches cleanly
 | **Backend 1: Standalone Fibers** | `src/kernel/ctx_x86_64.S` | Fast in-process x86_64 fiber scheduler (disable with `-DCAUSIM_ENABLE_FIBERS=OFF` on non-x86_64 hosts) |
 | **Backend 2: Zephyr `native_sim`** | `backends/zephyr_nsi/` | Standard Zephyr module (`module.yml`, `Kconfig`, `CMakeLists.txt`) bridging `nsi_hw_scheduler` (`NSI_HW_EVENT`) & `hw_irq_ctrl_set_irq` |
 | **Backend 3: QEMU Co-Sim** | `backends/qemu_cosim/` | 72-byte deterministic binary RPC over `AF_UNIX` (`STEP`, `MMIO`, `SHM`, `BARRIER`, `DMA_FLUSH/INV`, synchronous `IRQ`) + zero-copy `mmap`/`SCM_RIGHTS` SHM |
-| **CLI & Tools** | `tools/` | `causim_cli.py`, `causim_viz.py`, `seed_runner.py`, `shrink_runner.py`, `sanitizer_parse.py`, and `qemu_qmp.py` |
+| **CLI & Tools** | `tools/` | `causim_cli.py`, `guided_runner.py`, `causim_viz.py`, `seed_runner.py`, `shrink_runner.py`, `sanitizer_parse.py`, and `qemu_qmp.py` |
 
 ## Quick Start
 
@@ -107,6 +108,10 @@ causim sweep --seeds 200 --trace-on-fail --auto-shrink --save-regression my_bug
 
 # Multi-bug nightly sweep: deduplicate all failures into unique buckets & shrink each one
 causim sweep --seeds 2000 --continue-on-fail --auto-shrink --save-regression nightly
+
+# Coverage & state-space guided exploration for deep multi-step FSM bugs
+causim build --coverage
+causim fuzz --runs 500 --auto-shrink --save-regression deep_bug
 
 # Tune weights, step counts & fault gates at runtime without recompiling C
 causim sweep --profile profiles/irq_storm.json --seeds 500

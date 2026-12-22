@@ -563,6 +563,49 @@ static void test_declarative_config_profile(void) {
     causim_sim_destroy(sim);
 }
 
+static void test_coverage_and_state_feedback(void) {
+    causim_sim_t *sim = make_external_sim(11ULL);
+    causim_cov_stats_t s0 = causim_cov_get_stats();
+    uint32_t base_edges = s0.edges_hit;
+
+    causim_cov_record_edge(101U);
+    causim_cov_record_edge(202U);
+    causim_cov_record_edge(101U); /* duplicate */
+
+    uint64_t h1 = causim_cov_mix_u64(0ULL, 1ULL);
+    uint64_t h2 = causim_cov_mix_u64(h1, 42ULL);
+    causim_cov_record_state(h1);
+    causim_cov_record_state(h2);
+    causim_cov_record_state(h1); /* duplicate */
+    causim_cov_record_state_tag("fsm", 3ULL);
+
+    causim_cov_stats_t s1 = causim_cov_get_stats();
+    TEST_CHECK(s1.edges_hit >= base_edges + 2U);
+    TEST_CHECK(s1.states_hit == 3U);
+    TEST_CHECK(s1.total_state_hits == 4ULL);
+
+    uint64_t states[8];
+    size_t nst = causim_cov_copy_state_hashes(states, 8U);
+    TEST_CHECK(nst == 3U && states[0] == h1 && states[1] == h2);
+
+    const char *cov_rep = "/tmp/causim_cov_test_report.json";
+    TEST_CHECK(causim_report_export_json(sim, NULL, cov_rep) == CAUSIM_OK);
+    FILE *fp = fopen(cov_rep, "r");
+    TEST_CHECK(fp != NULL);
+    char buf[4096];
+    size_t n = fread(buf, 1, sizeof(buf) - 1U, fp);
+    buf[n] = '\0';
+    fclose(fp);
+    remove(cov_rep);
+
+    TEST_CHECK(strstr(buf, "\"coverage\"") != NULL);
+    TEST_CHECK(strstr(buf, "\"states_hit\": 3") != NULL);
+    TEST_CHECK(strstr(buf, "\"edge_ids\"") != NULL);
+    TEST_CHECK(strstr(buf, "\"state_hashes\"") != NULL);
+
+    causim_sim_destroy(sim);
+}
+
 static int run_cli_mode(int argc, char **argv) {
     uint64_t seed = 777ULL;
     const char *script_csv = NULL;
@@ -634,6 +677,7 @@ int main(int argc, char **argv) {
     test_scenario_and_json_report();
     test_shrinkers_and_csv_parser();
     test_declarative_config_profile();
+    test_coverage_and_state_feedback();
     printf("[test_bricks_scenario] ALL PASSED\n");
     return 0;
 }

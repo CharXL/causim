@@ -1,5 +1,6 @@
 #include "causim/scenario.h"
 #include "causim/checker.h"
+#include "causim/coverage.h"
 #include "causim/trace.h"
 
 #include <ctype.h>
@@ -761,12 +762,10 @@ int causim_report_export_json(const causim_sim_t *sim,
             write_json_str(fp, aname);
             fprintf(fp, "}%s\n", (i + 1U < sc->history_count) ? "," : "");
         }
-        fputs("    ]\n  }\n", fp);
-    } else {
-        fputc('\n', fp);
+        fputs("    ]\n  }", fp);
     }
-
-    fputs("}\n", fp);
+    causim_cov_write_json(fp);
+    fputs("\n}\n", fp);
 
     if (fclose(fp) != 0) {
         return CAUSIM_ERR_IO;

@@ -40,7 +40,8 @@ Causim **不会**重写一套假 RTOS 头文件，而是通过极薄的外部时
   4. `causim_poison` 与 `causim_canary_guard_t` — 脏内存投毒泄漏检测与前后越界金丝雀保护带
   5. `causim_liveness_oracle_t` — 按服务/通道隔离的活性看门狗与队头阻塞（HOL）饥饿检测
 - **ASan / UBSan 与崩溃安全自动缩减** — 增量 Action 脚本 Checkpoint 机制（正常扫测零开销）确保即便 Action 中途触发 `ASan`、`UBSan`、`SIGSEGV`、`SIGABRT` 或断言崩溃，磁盘仍保留完整 `action_script`，并自动通过 Delta-Debugging（`ddmin`）将上百步失败缩减为 2–5 步最小 `.script` 回归用例。
-- **统一零依赖 CLI（`causim`）** — 基于 `causim.json` 清单打通 `init` → `build` → `run` → `sweep` → `shrink` → `replay` → `viz` → `status` 全流程，支持免重编译 JSON 故障配置（`--profile`）、多 Bug 自动分桶去重（`--continue-on-fail`）以及单文件离线交互式 HTML 因果时间线可视化器。
+- **覆盖率与状态空间引导 DST（`causim fuzz`）** — 结合编译器边覆盖插桩（`causim build --coverage`，同时支持 GCC `trace-pc` 与 Clang `trace-pc-guard`）与固件 FSM 状态哈希（`causim_cov_record_state()`）的确定性语料引导探索，自动攻破纯随机盲扫难以触达的深层多步状态机 Bug。
+- **统一零依赖 CLI（`causim`）** — 基于 `causim.json` 清单打通 `init` → `build` → `run` → `sweep` / `fuzz` → `shrink` → `replay` → `viz` → `status` 全流程，支持免重编译 JSON 故障配置（`--profile`）、多 Bug 自动分桶去重（`--continue-on-fail`）以及单文件离线交互式 HTML 因果时间线可视化器。
 
 ## 架构概览
 
@@ -68,8 +69,8 @@ Causim **不会**重写一套假 RTOS 头文件，而是通过极薄的外部时
                                     |
           +-------------------------v-------------------------+
           |  统一 CLI 与分析工具（仅依赖 Python 3 标准库）       |
-          |  causim_cli | causim_viz | seed_runner            |
-          |  shrink_runner | sanitizer_parse | qemu_qmp       |
+          |  causim_cli | guided_runner | causim_viz          |
+          |  seed_runner | shrink_runner | sanitizer_parse    |
           +---------------------------------------------------+
 ```
 
@@ -80,7 +81,7 @@ Causim **不会**重写一套假 RTOS 头文件，而是通过极薄的外部时
 | **后端 1：独立纤程** | `src/kernel/ctx_x86_64.S` | 进程内高速 x86_64 纤程调度器（非 x86_64 主机可传 `-DCAUSIM_ENABLE_FIBERS=OFF` 关闭） |
 | **后端 2：Zephyr `native_sim`** | `backends/zephyr_nsi/` | 标准 Zephyr 模块（`module.yml`、`Kconfig`、`CMakeLists.txt`），直连 `nsi_hw_scheduler`（`NSI_HW_EVENT`）与 `hw_irq_ctrl_set_irq` |
 | **后端 3：QEMU 联合仿真** | `backends/qemu_cosim/` | 基于 `AF_UNIX` 的 72 字节锁步二进制 RPC（`STEP`、`MMIO`、`SHM`、`BARRIER`、`DMA_FLUSH/INV`、同步 `IRQ`）+ 零拷贝 `mmap`/`SCM_RIGHTS` SHM |
-| **CLI 与工具链** | `tools/` | `causim_cli.py`、`causim_viz.py`、`seed_runner.py`、`shrink_runner.py`、`sanitizer_parse.py`、`qemu_qmp.py` |
+| **CLI 与工具链** | `tools/` | `causim_cli.py`、`guided_runner.py`、`causim_viz.py`、`seed_runner.py`、`shrink_runner.py`、`sanitizer_parse.py`、`qemu_qmp.py` |
 
 ## 快速上手
 
@@ -107,6 +108,10 @@ causim sweep --seeds 200 --trace-on-fail --auto-shrink --save-regression my_bug
 
 # 大规模多 Bug 扫测：自动分桶去重，并为每个唯一 Bug 桶分别缩减最小回归用例
 causim sweep --seeds 2000 --continue-on-fail --auto-shrink --save-regression nightly
+
+# 覆盖率 + 状态空间引导探索，攻破深层多步状态机 Bug
+causim build --coverage
+causim fuzz --runs 500 --auto-shrink --save-regression deep_bug
 
 # 无需改代码重编译，通过 JSON Profile 动态调整动作权重、步数与故障门控
 causim sweep --profile profiles/irq_storm.json --seeds 500

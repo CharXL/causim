@@ -23,7 +23,7 @@
 | **Execution Base** (delegated) | Run 100% real unmodified OS, drivers, Kconfig/DTS, or ARM64/RISC-V ELF | Zephyr `native_sim`, QEMU (`-icount`), FreeRTOS POSIX, Renode, or standalone C11 fibers |
 | **`libcausim` Core** (this repo) | Hostile external world, weak-memory/non-coherent DMA bus (`vbus`), IRQ fault injection (`virq`), scenario & fault gates (`scenario`), reusable oracles (`bricks`, `checker`), deterministic `xoshiro256**` PRNG, causal trace (`trace`) | `src/kernel/`, `src/vbus/`, `src/virq/`, `src/scenario/`, `src/bricks/`, `src/checker/`, `src/trace/` |
 | **Execution Backends** (this repo) | Thin, zero-leak bridges connecting real simulators to `libcausim` in lockstep virtual time | `backends/zephyr_nsi/`, `backends/qemu_cosim/`, built-in x86_64 fibers |
-| **CLI, Fuzzing & Analysis Tools** (this repo) | Unified CLI, parallel seed exploration, ASan/UBSan crash parsing, failure shrinking, offline HTML causal timeline, CI regression export, QMP fast reset | `tools/causim_cli.py`, `tools/causim_viz.py`, `tools/seed_runner.py`, `tools/shrink_runner.py`, `tools/sanitizer_parse.py`, `tools/qemu_qmp.py` |
+| **CLI, Fuzzing & Analysis Tools** (this repo) | Unified CLI, parallel seed exploration, coverage/state-guided corpus fuzzing, ASan/UBSan crash parsing, failure shrinking, offline HTML causal timeline, CI regression export, QMP fast reset | `tools/causim_cli.py`, `tools/guided_runner.py`, `tools/causim_viz.py`, `tools/seed_runner.py`, `tools/shrink_runner.py`, `tools/sanitizer_parse.py`, `tools/qemu_qmp.py` |
 
 ---
 
@@ -110,9 +110,9 @@ Focus: catch subtle memory bugs, deep multi-step state bugs, and concurrency rac
 - [x] **First-Class ASan / UBSan Integration**:
   - Crash-safe incremental action-script checkpointing (`causim_scenario_set_checkpoint_report`, auto-enabled in `backends/zephyr_nsi` and CLI templates whenever `--report` is passed) so mid-action ASan/UBSan/SIGABRT/SIGSEGV aborts still preserve the exact `action_script` on disk with zero overhead during normal fuzzing.
   - Built-in sanitizer/signal classifier & report enricher (`tools/sanitizer_parse.py`) enforcing `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1` across `seed_runner.py`, `shrink_runner.py` (`--match-sanitizer`), and `causim_cli.py` (`causim build --sanitizers` for both standalone and Zephyr `native_sim` `CONFIG_ASAN=y` + `CONFIG_UBSAN=y`).
-- [ ] **Coverage & State-Space Guided DST (Corpus-Guided Exploration)** *(Planned — Priority C)*:
-  - Add an optional lightweight coverage/state feedback hook in `libcausim` (`-fsanitize-coverage=trace-pc-guard` edge bitmap + user-optional `causim_state_hash()`).
-  - Evolve `tools/seed_runner.py` from blind random seed sweeps to corpus-guided exploration: retain action prefixes and fault masks that hit novel code edges or firmware FSM states, then mutate subsequent steps/faults from those frontiers.
+- [x] **Coverage & State-Space Guided DST (Corpus-Guided Exploration)**:
+  - Zero-allocation ISO C11 coverage & state-space feedback runtime (`include/causim/coverage.h`, `src/coverage/coverage.c`): supports compiler edge coverage on both GCC (`-fsanitize-coverage=trace-pc` with PIE/ASLR-invariant relative PC edge hashing) and Clang (`-fsanitize-coverage=trace-pc-guard`) via `-DCAUSIM_ENABLE_COVERAGE=ON` / `CONFIG_CAUSIM_NSI_COVERAGE=y` / `causim build --coverage`, plus explicit semantic firmware state hashing (`causim_cov_record_state()` / `causim_cov_record_state_tag()`) automatically exported in `causim.report.v1`.
+  - Deterministic corpus-guided explorer (`tools/guided_runner.py` + `causim fuzz`) with frontier-weighted energy scheduling, 7 deterministic `(seed, action_script)` mutators, warm-start `--corpus-in`, multi-bug deduplication, and automatic Delta-Debugging shrinking (`--auto-shrink` / `--save-regression`).
 - [ ] **Deterministic Concurrency Interleaving (PCT-Style Perturbation)**:
   - Add an opt-in deterministic scheduler perturbation layer in `backends/zephyr_nsi` (and future RTOS backends) that injects PRNG-controlled preemption/priority shifts at synchronization points, workqueue submissions, and IRQ boundaries — surfacing lock-order, ISR-vs-thread, and TOCTOU races in seconds with 100% seed reproducibility.
 - [ ] **Generic Firmware Hardware Fault Models**:

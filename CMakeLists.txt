@@ -6,6 +6,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
 option(CAUSIM_ENABLE_SANITIZERS "Enable ASan and UBSan" OFF)
+option(CAUSIM_ENABLE_COVERAGE "Enable compiler edge coverage instrumentation for guided DST" OFF)
 option(CAUSIM_BUILD_TESTS "Build unit tests" ON)
 option(CAUSIM_BUILD_EXAMPLES "Build example bug zoos & co-sim demo" ON)
 option(CAUSIM_ENABLE_FIBERS "Enable built-in x86_64 assembly fiber scheduler" ON)
@@ -19,6 +20,7 @@ set(CAUSIM_CORE_SOURCES
     src/trace/trace.c
     src/scenario/scenario.c
     src/bricks/bricks.c
+    src/coverage/coverage.c
 )
 
 if(CAUSIM_ENABLE_FIBERS)
@@ -51,6 +53,17 @@ if(CAUSIM_ENABLE_SANITIZERS)
         $<$<COMPILE_LANGUAGE:C>:-fsanitize=address,undefined -fno-omit-frame-pointer>
     )
     target_link_options(causim PUBLIC -fsanitize=address,undefined)
+endif()
+
+# Export compiler edge-coverage flag to consumers (Clang: trace-pc-guard, GCC: trace-pc)
+# while keeping libcausim's own coverage runtime uninstrumented to avoid self-recursion.
+if(CAUSIM_ENABLE_COVERAGE)
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+        set(CAUSIM_COV_FLAG "-fsanitize-coverage=trace-pc-guard")
+    else()
+        set(CAUSIM_COV_FLAG "-fsanitize-coverage=trace-pc")
+    endif()
+    target_compile_options(causim INTERFACE $<$<COMPILE_LANGUAGE:C>:${CAUSIM_COV_FLAG}>)
 endif()
 
 # Backend 3: Lockstep Co-Sim RPC library for QEMU / Renode / external emulators
